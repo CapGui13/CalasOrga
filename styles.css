@@ -9079,3 +9079,31 @@ html.ui-desktop #memberRoot .member-schedule tr.day-past .member-role-display.em
 html.ui-mobile #memberRoot.public-readonly .member-mobile-role,
 html.ui-tablet #memberRoot.public-readonly .member-mobile-role{cursor:default!important}
 #memberRoot.public-readonly .member-role-button:hover .member-role-display{box-shadow:none!important}
+
+
+/* Fermetures du club : une seule cellule pour les cinq rôles. */
+html.ui-mobile #adminRoot .admin-tabs{grid-template-columns:repeat(3,minmax(0,1fr))!important;width:min(410px,calc(100vw - 20px))!important}
+#adminExceptions{max-width:920px;margin-inline:auto}
+#adminExceptions h3{margin:16px 0 8px;font-size:1rem}
+#adminExceptions .closure-list-item{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #dfe3e1}
+#adminExceptions .closure-list-item>div{min-width:0;overflow-wrap:anywhere}
+#adminExceptions .closure-list-item button{flex:none}
+.schedule tr.planning-closed>td{background:#e8e9ea!important;color:#64696e!important;box-shadow:none!important;border-color:#d1d4d7!important}
+.schedule tr.planning-closed .date-main{color:#64696e!important}
+.schedule tr.planning-closed td.planning-closed-cell{text-align:center!important;vertical-align:middle!important;font-size:14px!important;font-weight:650!important;letter-spacing:.015em!important}
+html #adminRoot .mobile-date-card.planning-closed,html #memberRoot .mobile-date-card.planning-closed{background:#e8e9ea!important;color:#64696e!important;border-color:#c8cccf!important;box-shadow:none!important}
+html #adminRoot .mobile-date-card.planning-closed .mobile-date-title,html #memberRoot .mobile-date-card.planning-closed .mobile-date-title{color:#64696e!important}
+html body .mobile-date-card.planning-closed .planning-closed-cell{text-align:center;font-weight:650;padding:12px;border:1px solid #c8cccf;border-radius:8px;background:#dfe1e3;color:#64696e}
+@media(max-width:600px){#adminExceptions .exception-fields,#adminExceptions .bulk-exception-fields{display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:8px}#adminExceptions .closure-list-item{align-items:flex-start}}
+
+/* Match the strict device-specific selectors used by the existing planning. */
+html.ui-mobile #adminRoot .admin-schedule-mobile .mobile-date-card.planning-closed,
+html.ui-mobile #memberRoot .member-schedule-mobile .mobile-date-card.planning-closed,
+html.ui-tablet #adminRoot .admin-schedule-mobile .mobile-date-card.planning-closed,
+html.ui-tablet #memberRoot .member-schedule-mobile .mobile-date-card.planning-closed{
+  background:#e8e9ea!important;color:#64696e!important;border-color:#c8cccf!important;box-shadow:none!important;
+}
+html.ui-tablet #adminRoot .tablet-date-item.closed,
+html.ui-tablet #adminRoot .tablet-calendar-inspector.day-closed{background:#e8e9ea!important;color:#64696e!important;border-color:#c8cccf!important}
+html #memberRoot .member-schedule-mobile .mobile-date-card.planning-closed,
+html #adminRoot .admin-schedule-mobile .mobile-date-card.planning-closed{background:#e8e9ea!important;color:#64696e!important;border-color:#c8cccf!important;box-shadow:none!important}

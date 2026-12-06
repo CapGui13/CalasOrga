@@ -230,7 +230,7 @@ function adminPageSurface(page){
   return view?.querySelector('section.card')||view?.firstElementChild||view
 }
 async function microAdminPageTransition(page,{push=false,scroll=false,preservedScrollY=window.scrollY}={}){
-  if(!['calendar','members'].includes(page))page='calendar';
+  if(!['calendar','members','closures'].includes(page))page='calendar';
 
   /* Pendant une transition, on ne perd plus les clics :
      seule la dernière intention est conservée. */
@@ -352,6 +352,58 @@ function planningHorizonEnd(today=parisToday()){
 function weekday(s){const[y,m,d]=s.split('-').map(Number);return new Date(Date.UTC(y,m-1,d)).getUTCDay()}
 function defaultOpen(s){return [1,2,4].includes(weekday(s))}
 function effectiveOpen(data,s){const ex=data.scheduleExceptions?.[s];return typeof ex?.isOpen==='boolean'?ex.isOpen:defaultOpen(s)}
+
+// A closed ordinary club day remains part of the visible schedule.
+function planningDateRelevant(data,date){
+  return effectiveOpen(data,date)||(defaultOpen(date)&&data.scheduleExceptions?.[date]?.isOpen===false)
+}
+function upcomingPlanningDates(data,limit,from,to){
+  const dates=[];
+  for(let date=from;date<=to&&dates.length<limit;date=addDays(date,1)){
+    if(planningDateRelevant(data,date))dates.push(date)
+  }
+  return dates
+}
+function appendClosedPlanningDay(row,body,mobile,date,weekIndex,kind){
+  row.classList.add('day-closed','planning-closed');
+  const cell=document.createElement('td');cell.colSpan=ROLE_KEYS.length;
+  cell.className='planning-closed-cell';cell.textContent='Fermé';
+  row.append(cell);body.append(row);
+  const card=document.createElement('article');
+  card.className='mobile-date-card planning-closed day-closed '+(weekIndex%2?'week-b':'week-a');
+  if(kind==='member')card.id='mobile-date-'+date;else card.dataset.date=date;
+  setTabletWeekCardPosition(card,date,weekIndex);
+  const head=document.createElement('div');head.className='mobile-date-head';
+  const title=document.createElement('div');title.className='mobile-date-title';title.textContent=compactDayLabel(date);
+  head.append(title);card.append(head);
+  const closed=document.createElement('div');closed.className='planning-closed-cell';closed.textContent='Fermé';card.append(closed);
+  mobile.append(card)
+}
+function renderClosures(){
+  const list=q('#exceptionList');if(!list||!adminData)return;
+  list.replaceChildren();
+  const groups=[];
+  for(const [date,ex] of Object.entries(adminData.scheduleExceptions||{}).sort(([a],[b])=>a.localeCompare(b))){
+    const note=String(ex.note||''),open=ex.isOpen===true,last=groups[groups.length-1];
+    if(last&&last.to===addDays(date,-1)&&last.note===note&&last.open===open)last.to=date;
+    else groups.push({from:date,to:date,note,open})
+  }
+  if(!groups.length){const empty=document.createElement('p');empty.className='muted small';empty.textContent='Aucune fermeture ni exception enregistrée.';list.append(empty);return}
+  for(const group of groups){
+    const item=document.createElement('div');item.className='closure-list-item';
+    const detail=document.createElement('div');
+    const title=document.createElement('strong');title.textContent=group.from===group.to?dayLabel(group.from,true):`${dayLabel(group.from,true)} — ${dayLabel(group.to,true)}`;
+    const status=document.createElement('div');status.className='muted small';status.textContent=(group.open?'Ouverture exceptionnelle':'Fermé')+(group.note?' · '+group.note:'');
+    detail.append(title,status);
+    const remove=document.createElement('button');remove.type='button';remove.className='btn';remove.textContent='Supprimer';
+    remove.addEventListener('click',async()=>{
+      if(group.from===group.to){if(await confirmModal('Rétablir les horaires habituels pour cette date ?', {title:'Supprimer cette exception',confirmText:'Supprimer'}))await removeException(group.from)}
+      else await bulkException(group.from,group.to,'normal','',remove)
+    });
+    item.append(detail,remove);list.append(item)
+  }
+}
+
 function assignmentCoverage(data,s){const a=data.assignments?.[s]||{};const filled=CORE_ROLE_KEYS.filter(role=>(a[role]||[]).length>0),missing=CORE_ROLE_KEYS.filter(role=>(a[role]||[]).length===0);return{covered:missing.length===0,filled:filled.length,missing}}
 function dayLabel(s,longYear=false){const[y,m,d]=s.split('-').map(Number);return new Intl.DateTimeFormat('fr-FR',{weekday:'long',day:'numeric',month:'long',...(longYear?{year:'numeric'}:{}),timeZone:'UTC'}).format(new Date(Date.UTC(y,m-1,d)))}
 function shortDayLabel(s){const[y,m,d]=s.split('-').map(Number);return new Intl.DateTimeFormat('fr-FR',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(Date.UTC(y,m-1,d)))}
@@ -365,13 +417,14 @@ function showOnly(id){
 }
 function adminPageFromPath(path=location.pathname){
   if(path==='/admin/membres')return'members';
+  if(path==='/admin/fermetures')return'closures';
   return'calendar'
 }
 function adminPathForPage(page){
-  return page==='members'?'/admin/membres':'/admin'
+  return page==='members'?'/admin/membres':page==='closures'?'/admin/fermetures':'/admin'
 }
 function showAdminPage(page,{push=false,scroll=true}={}){
-  if(!['calendar','members'].includes(page))page='calendar';
+  if(!['calendar','members','closures'].includes(page))page='calendar';
   currentAdminPage=page;
   for(const view of document.querySelectorAll('[data-admin-view]')){
     const active=view.dataset.adminView===page;
@@ -383,7 +436,7 @@ function showAdminPage(page,{push=false,scroll=true}={}){
     if(active)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current')
   }
   const subtitle=q('#adminSubtitle');
-  if(subtitle)subtitle.textContent=page==='members'?'Liste des membres':'Calendrier des permanences';
+  if(subtitle)subtitle.textContent=page==='members'?'Liste des membres':page==='closures'?'Fermetures du club':'Calendrier des permanences';
   if(push&&!LOCAL){
     const target=adminPathForPage(page);
     if(location.pathname!==target)history.pushState({adminPage:page},'',target)
@@ -904,7 +957,7 @@ function loadLocal(){try{const x=JSON.parse(localStorage.getItem(STORAGE_KEY)||'
 function saveLocal(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify(localState))}catch{}}
 function audit(actor,action,date='',meta={}){localState.auditLog.push({at:nowIso(),actor,action,date,...meta});if(localState.auditLog.length>1000)localState.auditLog=localState.auditLog.slice(-1000)}
 function localAssignmentsSnapshot(){const out={};const dates=new Set([...Object.keys(localState.attendance||{}),...Object.keys(localState.roleAssignments||{})]);for(const d of dates){const r=localState.roleAssignments?.[d]||{};out[d]={accueil:[...(r.accueil||[])],tpe:[...(r.tpe||[])],mep:[...(r.mep||[])],arbitrage:[...(r.arbitrage||[])],present:[...(localState.attendance?.[d]||[])]}}return out}
-function localMemberSnapshot(id){const me=localState.members.find(m=>m.id===id&&m.active);if(!me)return null;const today=parisToday(),from=weekStart(today),to=planningHorizonEnd(today),all=localAssignmentsSnapshot(),assignments={},visible=new Set([id]);for(const[d,roles]of Object.entries(all)){if(d<from||d>to)continue;const clean={};for(const role of ROLE_KEYS){const ids=(roles[role]||[]).filter(mid=>localState.members.some(m=>m.id===mid&&m.active));clean[role]=ids;for(const x of ids)visible.add(x)}if(ROLE_KEYS.some(r=>clean[r].length))assignments[d]=clean}const attendance=Object.fromEntries(Object.entries(assignments).filter(([,r])=>r.present.length).map(([d,r])=>[d,r.present]));const exceptions=Object.fromEntries(Object.entries(localState.scheduleExceptions).filter(([d])=>d>=from&&d<=to));return {me:{id:me.id,name:me.name,adminPrivilege:me.adminPrivilege===true},members:localState.members.filter(m=>m.active&&visible.has(m.id)).map(m=>({id:m.id,name:m.name})),attendance,roleAssignments:Object.fromEntries(Object.entries(localState.roleAssignments||{}).filter(([d])=>d>=from&&d<=to)),assignments,scheduleExceptions:clone(exceptions),settings:{minRequired:localState.settings.minRequired,timezone:'Europe/Paris',defaultOpenDays:[1,2,4],roles:ROLE_KEYS,memberWindow:{from,to}}}}
+function localMemberSnapshot(id){const me=localState.members.find(m=>m.id===id&&m.active);if(!me)return null;const today=parisToday(),from=weekStart(today),to=planningHorizonEnd(today),all=localAssignmentsSnapshot(),assignments={},visible=new Set([id]);for(const[d,roles]of Object.entries(all)){if(d<from||d>to||localState.scheduleExceptions[d]?.retainAssignments===true)continue;const clean={};for(const role of ROLE_KEYS){const ids=(roles[role]||[]).filter(mid=>localState.members.some(m=>m.id===mid&&m.active));clean[role]=ids;for(const x of ids)visible.add(x)}if(ROLE_KEYS.some(r=>clean[r].length))assignments[d]=clean}const attendance=Object.fromEntries(Object.entries(assignments).filter(([,r])=>r.present.length).map(([d,r])=>[d,r.present]));const exceptions=Object.fromEntries(Object.entries(localState.scheduleExceptions).filter(([d])=>d>=from&&d<=to));return {me:{id:me.id,name:me.name,adminPrivilege:me.adminPrivilege===true},members:localState.members.filter(m=>m.active&&visible.has(m.id)).map(m=>({id:m.id,name:m.name})),attendance,roleAssignments:Object.fromEntries(Object.entries(localState.roleAssignments||{}).filter(([d])=>d>=from&&d<=to&&localState.scheduleExceptions[d]?.retainAssignments!==true)),assignments,scheduleExceptions:clone(exceptions),settings:{minRequired:localState.settings.minRequired,timezone:'Europe/Paris',defaultOpenDays:[1,2,4],roles:ROLE_KEYS,memberWindow:{from,to}}}}
 function localAdminSnapshot(){const members=localState.members.map(m=>({id:m.id,name:m.name,email:m.email||'',active:m.active,adminPrivilege:m.adminPrivilege===true})),assignments=localAssignmentsSnapshot();return {members,attendance:clone(localState.attendance),roleAssignments:clone(localState.roleAssignments),assignments,scheduleExceptions:clone(localState.scheduleExceptions),settings:{minRequired:localState.settings.minRequired,timezone:'Europe/Paris',defaultOpenDays:[1,2,4],roles:ROLE_KEYS},membersAdmin:members.map(m=>({...m,createdAt:m.createdAt,hasActiveLink:m.active})),auditLog:clone(localState.auditLog.slice(-200).reverse()),integrity:{ok:true,counts:{activeMembers:members.filter(m=>m.active).length,attendanceDates:Object.keys(localState.attendance).length,roleAssignmentDates:Object.keys(localState.roleAssignments).length}}}}
 function csrf(name){const m=document.cookie.match(new RegExp('(?:^|; )'+name+'=([^;]*)'));return m?decodeURIComponent(m[1]):''}
 let adminWriteQueue=Promise.resolve();
@@ -998,7 +1051,7 @@ function monthWeekEnvelopeDates(k,isRelevant,{from='',to=''}={}){
 }
 function memberDatesForMonth(k){
   const from=memberData.settings.memberWindow.from,to=memberData.settings.memberWindow.to;
-  return monthWeekEnvelopeDates(k,s=>s>=from&&s<=to&&memberIsOpen(s),{from,to})
+  return monthWeekEnvelopeDates(k,s=>s>=from&&s<=to&&planningDateRelevant(memberData,s),{from,to})
 }
 function chooseInitialMonth(){return memberHomeMonth()}
 function compactDayLabel(s){const[y,m,d]=s.split('-').map(Number);const wd=new Intl.DateTimeFormat('fr-FR',{weekday:'long',timeZone:'UTC'}).format(new Date(Date.UTC(y,m-1,d)));return `${wd.charAt(0).toUpperCase()+wd.slice(1)} ${pad(d)}/${pad(m)}`}
@@ -1051,7 +1104,7 @@ function renderMember(){
   const homeMonth=memberHomeMonth(today);
   const homeMode=memberHomeMode(today);
   const effectiveMode=memberCalendarMode==='auto'?homeMode:memberCalendarMode;
-  const nextOpen=nextMemberOpenDate(calendarVisibleStart(today,memberIsOpen));
+  const visibleStart=calendarVisibleStart(today,date=>planningDateRelevant(memberData,date));
   const max=monthKey(memberData.settings.memberWindow.to);
 
   if(effectiveMode==='upcoming'){
@@ -1073,11 +1126,11 @@ function renderMember(){
   const map=Object.fromEntries(memberData.members.map(m=>[m.id,m]));
   const from=memberData.settings.memberWindow.from,to=memberData.settings.memberWindow.to;
   let prevWeek='',weekIndex=-1;
-  const dates=effectiveMode==='upcoming'?memberNextOpenDates(6,nextOpen):memberDatesForMonth(memberMonth);
+  const dates=effectiveMode==='upcoming'?upcomingPlanningDates(memberData,6,visibleStart,to):memberDatesForMonth(memberMonth);
 
   for(const date of dates){
     const open=memberIsOpen(date);
-    if(!open)continue;
+    if(!planningDateRelevant(memberData,date))continue;
     const wk=weekStart(date);
     if(wk!==prevWeek){
       weekIndex++;
@@ -1099,6 +1152,7 @@ function renderMember(){
     const dateTd=document.createElement('td');dateTd.className='date-cell';
     const dm=document.createElement('div');dm.className='date-main';dm.textContent=compactDayLabel(date);
     dateTd.append(dm);row.append(dateTd);
+    if(!open){appendClosedPlanningDay(row,body,mobile,date,weekIndex,'member');continue}
 
     for(const role of ROLE_KEYS){
       const td=document.createElement('td');td.className='role-cell member-role-cell';
@@ -1287,7 +1341,7 @@ function adminDatesForMonth(k){
   const today=parisToday(),to=planningHorizonEnd(today);
   return monthWeekEnvelopeDates(
     k,
-    s=>adminIsOpen(s)||(defaultOpen(s)&&adminData?.scheduleExceptions?.[s]?.isOpen===false),
+    s=>planningDateRelevant(adminData,s),
     {to}
   )
 }
@@ -2153,6 +2207,7 @@ function renderTabletCalendarInspector(date,nameMap){
     const sub=document.createElement('div');sub.className='tablet-inspector-status closed';sub.textContent='Fermé';text.append(sub)
   }
   head.append(text);inspector.append(head);
+  if(!open)return;
 
   const roles=document.createElement('div');roles.className='tablet-inspector-roles';
   for(const role of ROLE_KEYS){
@@ -2178,9 +2233,9 @@ function renderTabletCalendarSplit(datesArg=null,nameMapArg=null){
   if(!split||!adminData)return;
   const today=parisToday();
   const effectiveMode=adminCalendarMode==='auto'?adminHomeMode(today):adminCalendarMode;
-  const nextOpen=nextAdminOpenDate(calendarVisibleStart(today,adminIsOpen));
-  const dates=(datesArg||((effectiveMode==='upcoming')?adminNextOpenDates(6,nextOpen):adminDatesForMonth(adminMonth||adminHomeMonth(today))))
-    .filter(date=>adminIsOpen(date)||adminData.scheduleExceptions?.[date]?.isOpen===false);
+  const visibleStart=calendarVisibleStart(today,date=>planningDateRelevant(adminData,date));
+  const dates=(datesArg||((effectiveMode==='upcoming')?upcomingPlanningDates(adminData,6,visibleStart,planningHorizonEnd(today)):adminDatesForMonth(adminMonth||adminHomeMonth(today))))
+    .filter(date=>planningDateRelevant(adminData,date));
   const nameMap=nameMapArg||Object.fromEntries((adminData.membersAdmin||adminData.members||[]).map(m=>[m.id,m.name]));
   if(!dates.includes(tabletCalendarSelectedDate))tabletCalendarSelectedDate=dates.find(d=>adminIsOpen(d)&&d>=today)||dates.find(d=>adminIsOpen(d))||dates[0]||'';
   const list=q('#tabletCalendarDateList');list.innerHTML='';
@@ -2201,7 +2256,7 @@ function renderAdminCalendar(){
   const homeMonth=adminHomeMonth(today);
   const homeMode=adminHomeMode(today);
   const effectiveMode=adminCalendarMode==='auto'?homeMode:adminCalendarMode;
-  const nextOpen=nextAdminOpenDate(calendarVisibleStart(today,adminIsOpen));
+  const visibleStart=calendarVisibleStart(today,date=>planningDateRelevant(adminData,date));
   const max=shiftMonth(homeMonth,2);
 
   if(effectiveMode==='upcoming'){
@@ -2222,11 +2277,11 @@ function renderAdminCalendar(){
   ensureMobilePlanningHelp(mobile,'adminMobilePlanningHelp','Touchez un poste pour le modifier directement. « Modifier la journée » permet de tout réorganiser.');
   const nameMap=Object.fromEntries((adminData.membersAdmin||adminData.members||[]).map(m=>[m.id,m.name]));
   let prevWeek='',weekIndex=-1;
-  const dates=effectiveMode==='upcoming'?adminNextOpenDates(6,nextOpen):adminDatesForMonth(adminMonth);
+  const dates=effectiveMode==='upcoming'?upcomingPlanningDates(adminData,6,visibleStart,planningHorizonEnd(today)):adminDatesForMonth(adminMonth);
 
   for(const date of dates){
     const open=adminIsOpen(date);
-    if(!open&&adminData.scheduleExceptions?.[date]?.isOpen!==false)continue;
+    if(!planningDateRelevant(adminData,date))continue;
     const wk=weekStart(date);
     if(wk!==prevWeek){
       weekIndex++;
@@ -2251,7 +2306,8 @@ function renderAdminCalendar(){
     const dm=document.createElement('div');dm.className='date-main';dm.textContent=compactDayLabel(date);
     const edit=document.createElement('button');edit.type='button';edit.className='btn admin-calendar-edit';edit.textContent='Modifier';edit.disabled=!open||past;
     edit.addEventListener('click',()=>adminCorrectionForDate(date));
-    dateTd.append(dm,edit);row.append(dateTd);
+    dateTd.append(dm);if(open)dateTd.append(edit);row.append(dateTd);
+    if(!open){appendClosedPlanningDay(row,body,mobile,date,weekIndex,'admin');continue}
 
     for(const role of ROLE_KEYS){
       const td=document.createElement('td');td.className='role-cell';
@@ -2367,7 +2423,7 @@ function renderAdminCalendar(){
 }
 
 function coverage(days){let open=0,covered=0;for(let i=0;i<days;i++){const d=addDays(parisToday(),i);if(!adminIsOpen(d))continue;open++;if(assignmentCoverage(adminData,d).covered)covered++}return{open,covered,missing:open-covered,pct:open?Math.round(covered/open*100):100}}
-function renderAdmin(){if(!adminData)return;setNotice(q('#adminError'));q('#adminToMember')?.classList.toggle('hidden',!(adminSessionContext?.fromMember&&adminSessionContext?.memberId));q('#memberCount').textContent=`${adminData.membersAdmin.length} membres`;renderAdminCalendar();renderMembers();renderDayEditorMembers();renderAudit();showAdminPage(currentAdminPage,{push:false,scroll:false})}
+function renderAdmin(){if(!adminData)return;setNotice(q('#adminError'));q('#adminToMember')?.classList.toggle('hidden',!(adminSessionContext?.fromMember&&adminSessionContext?.memberId));q('#memberCount').textContent=`${adminData.membersAdmin.length} membres`;renderAdminCalendar();renderMembers();renderDayEditorMembers();renderAudit();renderClosures();showAdminPage(currentAdminPage,{push:false,scroll:false})}
 function renderCoverage(){for(const[n,id,detail]of [[30,'coverage30','coverage30Detail'],[90,'coverage90','coverage90Detail']]){const c=coverage(n);q('#'+id).textContent=`${c.pct}% couvert`;q('#'+detail).textContent=`${c.covered}/${c.open} journées · ${c.missing} à pourvoir`}let next=null;for(let i=0;i<=365;i++){const d=addDays(parisToday(),i),c=assignmentCoverage(adminData,d);if(adminIsOpen(d)&&!c.covered){next={d,c};break}}q('#nextUncovered').textContent=next?dayLabel(next.d):'Aucune';q('#nextUncoveredDetail').textContent=next?`${next.c.filled}/${CORE_ROLE_KEYS.length} postes pourvus · manque${next.c.missing.length>1?'nt':''} : ${next.c.missing.map(r=>ROLE_LABELS[r]).join(', ')}`:'Toutes les dates sont couvertes.'}
 function renderUncovered(){const box=q('#uncoveredList');box.innerHTML='';const rows=[];for(let i=0;i<=120;i++){const d=addDays(parisToday(),i);if(adminIsOpen(d))rows.push(d)}const coveredCount=rows.filter(d=>assignmentCoverage(adminData,d).covered).length,missingCount=rows.length-coveredCount;q('#uncoveredCount').textContent=`${coveredCount} couverte${coveredCount>1?'s':''} · ${missingCount} à pourvoir`;const byId=Object.fromEntries(adminData.members.map(m=>[m.id,m.name]));for(const d of rows.slice(0,18)){const coverageState=assignmentCoverage(adminData,d),missing=coverageState.missing.length,el=document.createElement('div');el.className='uncovered-item'+(coverageState.covered?' covered':'');const s=document.createElement('strong');s.textContent=dayLabel(d);el.append(s);const status=document.createElement('div');status.className='coverage-state '+(coverageState.covered?'ok':'bad');status.textContent=coverageState.covered?'Complet ✓':`${missing} poste${missing>1?'s':''} manquant${missing>1?'s':''}`;el.append(status);const count=document.createElement('div');count.className='muted small';count.textContent=`${coverageState.filled}/${CORE_ROLE_KEYS.length} postes pourvus`;el.append(count);const assignments=adminData.assignments?.[d]||{};for(const role of CORE_ROLE_KEYS){const ids=assignments[role]||[],line=document.createElement('div');line.className='small'+(ids.length?'':' muted');const names=sortNamesAlpha(ids.map(id=>byId[id]).filter(Boolean));line.textContent=`${ROLE_LABELS[role]} : ${names.length?names.join(', '):'à pourvoir'}`;el.append(line)}const present=assignments.present||adminData.attendance[d]||[];if(present.length){const line=document.createElement('div');line.className='small muted';const names=sortNamesAlpha(present.map(id=>byId[id]).filter(Boolean));line.textContent=`Disponible : ${names.length?names.join(', '):'—'}`;el.append(line)}const b=document.createElement('button');b.className='btn manage-date-btn';b.textContent='Gérer cette date';b.addEventListener('click',()=>{q('#attendanceDate').value=d;q('#attendanceCorrection').scrollIntoView({behavior:'smooth',block:'start'})});el.append(b);box.append(el)}if(!rows.length){const e=document.createElement('div');e.className='notice ok';e.textContent='Aucune permanence ouverte dans les 120 prochains jours.';box.append(e)}}
 
@@ -3381,9 +3437,9 @@ function saveAdminDay(btn=null){
 
 function futureAttendanceAffected(willOpen,date){if(willOpen||date<parisToday())return 0;const a=localAssignmentsSnapshot()[date]||{};return ROLE_KEYS.reduce((n,r)=>n+(a[r]||[]).length,0)}
 function clearLocalDateAssignments(date){delete localState.attendance[date];delete localState.roleAssignments[date]}
-async function setException(date,isOpen,note,btn=null){setButtonBusy(btn,true,'Enregistrement…');try{if(LOCAL){const affected=futureAttendanceAffected(isOpen,date);if(affected&&!await confirmModal(`Cette fermeture retirera ${affected} inscription(s) future(s).`,{title:'Fermer cette date',confirmText:'Fermer la date',danger:true}))return;if(affected)clearLocalDateAssignments(date);localState.scheduleExceptions[date]={isOpen,note:String(note||'').slice(0,200)};audit('Administrateur',isOpen?'ouverture_exceptionnelle':'fermeture_exceptionnelle',date);saveLocal();adminData=localAdminSnapshot()}else{let confirmationToken='';for(;;){try{const j=await netApi('/api/admin/exception',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date,isOpen,note,confirmationToken})});applyAdminServerSnapshot(j.snapshot);break}catch(e){const p=e.payload||{};if(e.status!==409||!p.requiresConfirmation||!p.confirmationToken)throw e;if(!await confirmModal(`Cette opération retirera ${p.attendanceCount||0} inscription(s) future(s).`,{title:'Confirmer la modification',confirmText:'Continuer',danger:true}))return;confirmationToken=p.confirmationToken}}}renderAdmin();toast('Exception enregistrée')}catch(e){setNotice(q('#adminError'),e.message)}finally{setButtonBusy(btn,false)}}
-async function removeException(date){try{if(LOCAL){const ex=localState.scheduleExceptions[date];if(!ex)return;const afterDefault=defaultOpen(date);if(!afterDefault){const affected=futureAttendanceAffected(false,date);if(affected){if(!await confirmModal(`Le retour aux horaires habituels fermera ce jour et retirera ${affected} inscription(s).`,{title:'Supprimer l’exception',confirmText:'Continuer',danger:true}))return;clearLocalDateAssignments(date)}}delete localState.scheduleExceptions[date];audit('Administrateur','exception_supprimee',date);saveLocal();adminData=localAdminSnapshot()}else{let confirmationToken='';for(;;){try{const j=await netApi(`/api/admin/exception?date=${encodeURIComponent(date)}`,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmationToken})});applyAdminServerSnapshot(j.snapshot);break}catch(e){const p=e.payload||{};if(e.status!==409||!p.requiresConfirmation||!p.confirmationToken)throw e;if(!await confirmModal(`Cette opération retirera ${p.attendanceCount||0} inscription(s) future(s).`,{title:'Confirmer la modification',confirmText:'Continuer',danger:true}))return;confirmationToken=p.confirmationToken}}}renderAdmin()}catch(e){setNotice(q('#adminError'),e.message)}}
-async function bulkException(from,to,mode,note,btn=null){if(from>to){setNotice(q('#adminError'),'La date de fin doit être postérieure à la date de début.');return}if(!await confirmModal(`Appliquer cette modification du ${from} au ${to} ?`,{title:'Modifier une période',confirmText:'Appliquer'}))return;setButtonBusy(btn,true,'Enregistrement…');try{if(LOCAL){for(let d=from;d<=to;d=addDays(d,1)){if(mode==='normal'){if(localState.scheduleExceptions[d]){const willOpen=defaultOpen(d);if(!willOpen&&futureAttendanceAffected(false,d)){const n=futureAttendanceAffected(false,d);if(!await confirmModal(`Le retour aux horaires habituels fermera ${dayLabel(d)} et retirera ${n} inscription(s).`,{title:'Modifier la période',confirmText:'Continuer',danger:true}))return;clearLocalDateAssignments(d)}delete localState.scheduleExceptions[d]}}else{const isOpen=mode==='open';if(!isOpen&&futureAttendanceAffected(false,d))clearLocalDateAssignments(d);localState.scheduleExceptions[d]={isOpen,note:String(note||'').slice(0,200)}}}audit('Administrateur',mode==='normal'?'exceptions_periode_supprimees':mode==='open'?'ouverture_periode':'fermeture_periode',from,{to});saveLocal();adminData=localAdminSnapshot()}else{let confirmationToken='';for(;;){try{const endpoint=mode==='normal'?'/api/admin/exceptions/reset-range':'/api/admin/exceptions/bulk';const body=mode==='normal'?{from,to,confirmationToken}:{from,to,isOpen:mode==='open',note,confirmationToken};const j=await netApi(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});applyAdminServerSnapshot(j.snapshot);break}catch(e){const p=e.payload||{};if(e.status!==409||!p.requiresConfirmation||!p.confirmationToken)throw e;if(!await confirmModal(`Cette opération retirera ${p.attendanceCount||0} inscription(s) future(s).`,{title:'Confirmer la modification',confirmText:'Continuer',danger:true}))return;confirmationToken=p.confirmationToken}}}renderAdmin();toast('Période mise à jour')}catch(e){setNotice(q('#adminError'),e.message)}finally{setButtonBusy(btn,false)}}
+async function setException(date,isOpen,note,btn=null){if(adminPlanningHasWork()){setNotice(q('#adminError'),'Une modification du planning est en cours d’enregistrement. Réessaie après son enregistrement.');return}setButtonBusy(btn,true,'Enregistrement…');try{if(LOCAL){localState.scheduleExceptions[date]={isOpen,note:String(note||'').slice(0,200),...(!isOpen?{retainAssignments:true}:{})};audit('Administrateur',isOpen?'ouverture_exceptionnelle':'fermeture_exceptionnelle',date);saveLocal();adminData=localAdminSnapshot()}else{let confirmationToken='';for(;;){try{const j=await netApi('/api/admin/exception',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date,isOpen,note,confirmationToken,retainAssignments:!isOpen})});applyAdminServerSnapshot(j.snapshot);break}catch(e){const p=e.payload||{};if(e.status!==409||!p.requiresConfirmation||!p.confirmationToken)throw e;if(!await confirmModal(`Cette opération retirera ${p.attendanceCount||0} inscription(s) future(s).`,{title:'Confirmer la modification',confirmText:'Continuer',danger:true}))return;confirmationToken=p.confirmationToken}}}renderAdmin();toast('Exception enregistrée')}catch(e){setNotice(q('#adminError'),e.message)}finally{setButtonBusy(btn,false)}}
+async function removeException(date){if(adminPlanningHasWork()){setNotice(q('#adminError'),'Une modification du planning est en cours d’enregistrement. Réessaie après son enregistrement.');return}try{if(LOCAL){const ex=localState.scheduleExceptions[date];if(!ex)return;const afterDefault=defaultOpen(date);if(!afterDefault){const affected=futureAttendanceAffected(false,date);if(affected){if(!await confirmModal(`Le retour aux horaires habituels fermera ce jour et retirera ${affected} inscription(s).`,{title:'Supprimer l’exception',confirmText:'Continuer',danger:true}))return;clearLocalDateAssignments(date)}}delete localState.scheduleExceptions[date];audit('Administrateur','exception_supprimee',date);saveLocal();adminData=localAdminSnapshot()}else{let confirmationToken='';for(;;){try{const j=await netApi(`/api/admin/exception?date=${encodeURIComponent(date)}`,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmationToken})});applyAdminServerSnapshot(j.snapshot);break}catch(e){const p=e.payload||{};if(e.status!==409||!p.requiresConfirmation||!p.confirmationToken)throw e;if(!await confirmModal(`Cette opération retirera ${p.attendanceCount||0} inscription(s) future(s).`,{title:'Confirmer la modification',confirmText:'Continuer',danger:true}))return;confirmationToken=p.confirmationToken}}}renderAdmin()}catch(e){setNotice(q('#adminError'),e.message)}}
+async function bulkException(from,to,mode,note,btn=null){if(adminPlanningHasWork()){setNotice(q('#adminError'),'Une modification du planning est en cours d’enregistrement. Réessaie après son enregistrement.');return}if(from>to){setNotice(q('#adminError'),'La date de fin doit être postérieure à la date de début.');return}if(!await confirmModal(`Appliquer cette modification du ${from} au ${to} ?`,{title:'Modifier une période',confirmText:'Appliquer'}))return;setButtonBusy(btn,true,'Enregistrement…');try{if(LOCAL){for(let d=from;d<=to;d=addDays(d,1)){if(mode==='normal'){if(localState.scheduleExceptions[d]){const willOpen=defaultOpen(d);if(!willOpen&&futureAttendanceAffected(false,d)){const n=futureAttendanceAffected(false,d);if(!await confirmModal(`Le retour aux horaires habituels fermera ${dayLabel(d)} et retirera ${n} inscription(s).`,{title:'Modifier la période',confirmText:'Continuer',danger:true}))return;clearLocalDateAssignments(d)}delete localState.scheduleExceptions[d]}}else{const isOpen=mode==='open';localState.scheduleExceptions[d]={isOpen,note:String(note||'').slice(0,200),...(!isOpen?{retainAssignments:true}:{})}}}audit('Administrateur',mode==='normal'?'exceptions_periode_supprimees':mode==='open'?'ouverture_periode':'fermeture_periode',from,{to});saveLocal();adminData=localAdminSnapshot()}else{let confirmationToken='';for(;;){try{const endpoint=mode==='normal'?'/api/admin/exceptions/reset-range':'/api/admin/exceptions/bulk';const body=mode==='normal'?{from,to,confirmationToken}:{from,to,isOpen:mode==='open',note,confirmationToken,retainAssignments:mode==='closed'};const j=await netApi(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});applyAdminServerSnapshot(j.snapshot);break}catch(e){const p=e.payload||{};if(e.status!==409||!p.requiresConfirmation||!p.confirmationToken)throw e;if(!await confirmModal(`Cette opération retirera ${p.attendanceCount||0} inscription(s) future(s).`,{title:'Confirmer la modification',confirmText:'Continuer',danger:true}))return;confirmationToken=p.confirmationToken}}}renderAdmin();toast('Période mise à jour')}catch(e){setNotice(q('#adminError'),e.message)}finally{setButtonBusy(btn,false)}}
 function localBackup(){return {format:'club-presences-prefinale-local-v1',exportedAt:nowIso(),state:clone(localState)}}
 async function restoreBackup(file,btn=null){setButtonBusy(btn,true,'Validation…');try{const payload=JSON.parse(await file.text());if(LOCAL){const s=payload.state||payload;if(!s||!Array.isArray(s.members)||!s.attendance||!s.scheduleExceptions||!s.settings)throw new Error('Sauvegarde locale invalide.');s.roleAssignments=s.roleAssignments&&typeof s.roleAssignments==='object'?s.roleAssignments:{};if(!await confirmModal('Restaurer cette sauvegarde et remplacer les données locales actuelles ?',{title:'Restaurer la sauvegarde',confirmText:'Restaurer',danger:true}))return;localState=s;saveLocal();adminData=localAdminSnapshot();audit('Administrateur','sauvegarde_importee');saveLocal();renderAdmin();toast('Sauvegarde restaurée')}else{const check=await netApi('/api/admin/backup/validate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!await confirmModal(`La sauvegarde est valide et contient ${check.summary?.activeMembers??'?'} membre(s) actif(s).\n\nLa restauration remplacera les données actuelles.`,{title:'Restaurer la sauvegarde',confirmText:'Restaurer',danger:true}))return;const j=await netApi('/api/admin/backup/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});applyAdminServerSnapshot(j.snapshot);renderAdmin();toast('Sauvegarde restaurée')}}catch(e){setNotice(q('#adminError'),e.message)}finally{setButtonBusy(btn,false)}}
 
@@ -3410,7 +3466,7 @@ async function boot(){
   if(path==='/join-short'&&token){history.replaceState(null,'',path);await serverJoin('short',token);return}
   if(path==='/join'&&token){history.replaceState(null,'',path);await serverJoin('member',token);return}
   if(path==='/admin-login'&&token){history.replaceState(null,'',path);await serverJoin('admin',token);return}
-  if(path==='/admin'||path==='/admin/membres'){currentAdminPage=adminPageFromPath(path);await enterAdmin();return}
+  if(path==='/admin'||path==='/admin/membres'||path==='/admin/fermetures'){currentAdminPage=adminPageFromPath(path);await enterAdmin();return}
   if(path==='/calendar'||path==='/'){
     /* Même calendrier : accès membre pour une session valide,
        consultation en lecture seule pour les visiteurs anonymes. */

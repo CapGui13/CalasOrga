@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-title" content="Planning Bridge">
 <meta name="robots" content="noindex,nofollow">
 <title>Planning Bridge</title>
-<link rel="stylesheet" href="./styles.css?v=15484-public-calendar">
+<link rel="stylesheet" href="./styles.css?v=15485-closures-1">
 </head>
 <body>
 <main class="shell" id="appRoot">
@@ -193,6 +193,7 @@
     <nav class="admin-tabs" aria-label="Pages de l’administration">
       <a href="/admin" data-admin-page="calendar">Calendrier</a>
       <a href="/admin/membres" data-admin-page="members"><span class="nav-label-desktop">Gestion des membres</span><span class="nav-label-mobile" aria-hidden="true">Membres</span></a>
+      <a href="/admin/fermetures" data-admin-page="closures">Fermetures</a>
     </nav>
 
     
@@ -348,14 +349,17 @@
       </div>
     </div>
 
+    <div class="admin-page hidden" data-admin-view="closures">
+      <section class="card spaced" id="adminExceptions"><div class="section-head"><h2>Fermetures</h2></div><p class="muted small">Fermez une journée ou une période (dates incluses). Les affectations restent enregistrées et réapparaissent à la réouverture.</p><h3>Une journée</h3><form id="exceptionForm" class="form-row"><div class="exception-fields"><div class="field"><label for="exceptionDate">Date</label><input type="date" id="exceptionDate" required></div><div class="field"><label for="exceptionState">État</label><select id="exceptionState"><option value="closed">Fermé</option><option value="open">Ouvert</option></select></div><div class="field"><label for="exceptionNote">Remarque</label><input id="exceptionNote" maxlength="200" placeholder="Vacances, ouverture exceptionnelle…"></div></div><button class="btn primary" type="submit">Enregistrer</button></form><div class="sep"></div><h3>Une période</h3><form id="bulkExceptionForm" class="form-row"><div class="bulk-exception-fields"><div class="field"><label for="bulkFrom">Du</label><input type="date" id="bulkFrom" required></div><div class="field"><label for="bulkTo">Au</label><input type="date" id="bulkTo" required></div><div class="field"><label for="bulkState">État</label><select id="bulkState"><option value="closed">Fermé</option><option value="normal">Horaires habituels</option><option value="open">Ouvert tous les jours</option></select></div><div class="field"><label for="bulkNote">Remarque</label><input id="bulkNote" maxlength="200" placeholder="Vacances, ouverture spéciale…"></div></div><button class="btn primary" type="submit">Appliquer à la période</button></form><div class="sep"></div><h3>Fermetures et exceptions enregistrées</h3><div class="exception-list spaced" id="exceptionList" aria-live="polite"></div></section>
+    </div>
+
     <div id="adminSupport" class="hidden" aria-hidden="true">
       <div class="admin-grid"><section class="card" id="adminSettings"><div class="section-head"><h2>Réglages</h2><span class="pill" id="integrityBadge">État…</span></div><div class="muted small" id="integrityDetail"></div><div class="sep"></div><p><strong>Couverture complète :</strong><br>Accueil, TPE, Mise en place et Arbitrage doivent chacun avoir au moins une personne.<br><span class="muted small">La colonne « Disponible » peut contenir plusieurs personnes disponibles.</span></p><div class="sep"></div><p><strong>Ouverture habituelle :</strong><br>lundi, mardi, jeudi</p><div class="actions"><button class="btn" id="downloadPlanning" type="button">Planning CSV · 12 mois</button><button class="btn" id="downloadBackup" type="button">Sauvegarde complète</button></div><div class="sep"></div><div class="field"><label for="backupFile">Restaurer une sauvegarde</label><input id="backupFile" type="file" accept="application/json,.json"></div><button class="btn danger spaced" id="restoreBackup" type="button">Restaurer ce fichier</button><p class="muted small">La restauration remplace les données actuelles.</p><div class="server-only"><div class="sep"></div><button class="btn" id="revokeOtherAdmins" type="button">Déconnecter les autres sessions admin</button></div></section></div>
-      <section class="card spaced" id="adminExceptions"><div class="section-head"><h2>Exceptions calendrier</h2><span class="muted small">Fermer un jour habituel ou ouvrir exceptionnellement un autre jour.</span></div><form id="exceptionForm" class="form-row"><div class="exception-fields"><div class="field"><label for="exceptionDate">Date</label><input type="date" id="exceptionDate" required></div><div class="field"><label for="exceptionState">État</label><select id="exceptionState"><option value="closed">Fermé</option><option value="open">Ouvert</option></select></div><div class="field"><label for="exceptionNote">Remarque</label><input id="exceptionNote" maxlength="200" placeholder="Vacances, ouverture exceptionnelle…"></div></div><button class="btn primary" type="submit">Enregistrer</button></form><div class="sep"></div><form id="bulkExceptionForm" class="form-row"><div class="bulk-exception-fields"><div class="field"><label for="bulkFrom">Du</label><input type="date" id="bulkFrom" required></div><div class="field"><label for="bulkTo">Au</label><input type="date" id="bulkTo" required></div><div class="field"><label for="bulkState">État</label><select id="bulkState"><option value="closed">Fermé</option><option value="normal">Horaires habituels</option><option value="open">Ouvert tous les jours</option></select></div><div class="field"><label for="bulkNote">Remarque</label><input id="bulkNote" maxlength="200" placeholder="Vacances, ouverture spéciale…"></div></div><button class="btn primary" type="submit">Appliquer à la période</button></form><div class="exception-list spaced" id="exceptionList"></div></section>
     </div>
 
   </section>
 
 </main>
-<script src="./client.js?v=15485-public-calendar-message"></script>
+<script src="./client.js?v=15485-closures-1"></script>
 <script src="./admin-desktop-enhancements.js?v=15474-hardening"></script>
 </body></html>

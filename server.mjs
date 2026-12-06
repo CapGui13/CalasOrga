@@ -360,7 +360,7 @@ function decryptMemberShortToken(encoded) {
   }
 }
 
-function publicSnapshot(state, currentMemberId = null) {
+function publicSnapshot(state, currentMemberId = null, includeDormant = false) {
   const members = state.members
     .filter((m) => m.active)
     .map(({ id, displayName }) => ({ id, name: displayName }));
@@ -381,6 +381,12 @@ function publicSnapshot(state, currentMemberId = null) {
     if (Object.keys(roles).length) roleAssignments[date] = roles;
   }
   const assignments = {};
+  if (!includeDormant) {
+    for (const date of Object.keys(state.scheduleExceptions || {})) {
+      const ex=state.scheduleExceptions[date];
+      if (ex.isOpen===false && ex.retainAssignments===true) { delete attendance[date]; delete roleAssignments[date]; }
+    }
+  }
   const assignmentDates = new Set([...Object.keys(attendance), ...Object.keys(roleAssignments)]);
   for (const date of assignmentDates) {
     assignments[date] = {
@@ -1787,7 +1793,7 @@ class FileStore {
         if (seen.has(id)) issues.push(`attendance_duplicate:${date}:${id}`);
         seen.add(id);
       }
-      if (validDate && date >= today && ids.length && !effectiveIsOpen(this.state, date)) issues.push(`future_attendance_on_closed_date:${date}`);
+      if (validDate && date >= today && ids.length && !effectiveIsOpen(this.state, date) && this.state.scheduleExceptions?.[date]?.retainAssignments !== true) issues.push(`future_attendance_on_closed_date:${date}`);
     }
     for (const [date, rawRoles] of Object.entries(this.state.roleAssignments || {})) {
       const validDate = isIsoDate(date);
@@ -1806,7 +1812,7 @@ class FileStore {
           seen.add(id);
         }
       }
-      if (validDate && date >= today && any && !effectiveIsOpen(this.state, date)) issues.push(`future_role_assignment_on_closed_date:${date}`);
+      if (validDate && date >= today && any && !effectiveIsOpen(this.state, date) && this.state.scheduleExceptions?.[date]?.retainAssignments !== true) issues.push(`future_role_assignment_on_closed_date:${date}`);
     }
     for (const [date, ids] of Object.entries(this.state.attendance || {})) {
       const roles = this.state.roleAssignments?.[date] || {};
@@ -1818,6 +1824,7 @@ class FileStore {
     for (const [date, ex] of Object.entries(this.state.scheduleExceptions || {})) {
       if (!isIsoDate(date)) issues.push(`exception_date_invalid:${date}`);
       if (typeof ex?.isOpen !== 'boolean') issues.push(`exception_state_invalid:${date}`);
+      if (ex?.retainAssignments !== undefined && (ex.retainAssignments !== true || ex.isOpen !== false)) issues.push(`exception_retention_invalid:${date}`);
       if (String(ex?.note || '').length > 200) issues.push(`exception_note_too_long:${date}`);
     }
     const min = Number(this.state.settings?.minRequired);
@@ -1963,7 +1970,8 @@ class FileStore {
     if (!src.scheduleExceptions || typeof src.scheduleExceptions !== 'object' || Array.isArray(src.scheduleExceptions) || Object.keys(src.scheduleExceptions).length > 5000) return { ok: false, status: 400, error: 'Exceptions calendrier invalides.' };
     for (const [date, ex] of Object.entries(src.scheduleExceptions)) {
       if (!isIsoDate(date) || typeof ex?.isOpen !== 'boolean') return { ok: false, status: 400, error: 'Exception calendrier invalide.' };
-      scheduleExceptions[date] = { isOpen: ex.isOpen, note: String(ex.note || '').slice(0, 200) };
+      if (ex.retainAssignments !== undefined && (ex.retainAssignments !== true || ex.isOpen !== false)) return { ok:false, status:400, error:'Conservation des affectations invalide.' };
+      scheduleExceptions[date] = { isOpen: ex.isOpen, note: String(ex.note || '').slice(0, 200), ...(ex.retainAssignments === true ? { retainAssignments: true } : {}) };
     }
     const minRequired = Number(src.settings?.minRequired || 1);
     if (!Number.isInteger(minRequired) || minRequired < 1 || minRequired > 20) return { ok: false, status: 400, error: 'Réglage minimum invalide.' };
@@ -2084,11 +2092,11 @@ class FileStore {
   }
 
   adminSnapshot() {
-    const base = publicSnapshot(this.state);
+    const base = publicSnapshot(this.state, null, true);
     base.members = this.state.members.map((m) => ({ id: m.id, name: m.displayName, active: !!m.active }));
     base.attendance = clone(this.state.attendance);
     base.roleAssignments = clone(this.state.roleAssignments || {});
-    base.assignments = publicSnapshot(this.state).assignments;
+    base.assignments = publicSnapshot(this.state, null, true).assignments;
     base.scheduleExceptions = clone(this.state.scheduleExceptions);
     return {
       ...base,
@@ -2858,35 +2866,35 @@ class FileStore {
     return removed;
   }
 
-  async setException(date, isOpen, note = '', { confirmationToken = '' } = {}) {
+  async setException(date, isOpen, note = '', { confirmationToken = '', retainAssignments = false } = {}) {
     if (!isIsoDate(date)) return { ok: false, status: 400, error: 'Date invalide.' };
     const cleanNote = String(note || '').slice(0, 200);
     return this.mutate((s) => {
       if (!Object.hasOwn(s.scheduleExceptions, date) && Object.keys(s.scheduleExceptions).length >= 5000) {
         return { ok: false, status: 409, error: 'Limite d’exceptions calendrier atteinte.' };
       }
-      const affected = this.#futureAffected(s, [date], () => !!isOpen);
+      const affected = !isOpen && retainAssignments === true ? [] : this.#futureAffected(s, [date], () => !!isOpen);
       const conflict = this.#confirmationConflict('setException', { date, isOpen: !!isOpen, note: cleanNote }, affected, confirmationToken);
       if (conflict) return conflict;
       const attendanceRemoved = this.#clearAffectedAttendance(s, affected, 'fermeture_exceptionnelle');
-      s.scheduleExceptions[date] = { isOpen: !!isOpen, note: cleanNote };
+      s.scheduleExceptions[date] = { isOpen: !!isOpen, note: cleanNote, ...(!isOpen && retainAssignments === true ? { retainAssignments: true } : {}) };
       this.#log(s, 'Administrateur', isOpen ? 'ouverture_exceptionnelle' : 'fermeture_exceptionnelle', date, { note: cleanNote, attendanceRemoved });
       return { ok: true, attendanceRemoved };
     });
   }
 
-  async setExceptionsRange(from, to, isOpen, note = '', { confirmationToken = '' } = {}) {
+  async setExceptionsRange(from, to, isOpen, note = '', { confirmationToken = '', retainAssignments = false } = {}) {
     const dates = isoDateRange(from, to, 366);
     if (!dates) return { ok: false, status: 400, error: 'Période invalide ou trop longue.' };
     const cleanNote = String(note || '').slice(0, 200);
     return this.mutate((s) => {
       const newCount = dates.filter((date) => !Object.hasOwn(s.scheduleExceptions, date)).length;
       if (Object.keys(s.scheduleExceptions).length + newCount > 5000) return { ok: false, status: 409, error: 'Limite d’exceptions calendrier atteinte.' };
-      const affected = this.#futureAffected(s, dates, () => !!isOpen);
+      const affected = !isOpen && retainAssignments === true ? [] : this.#futureAffected(s, dates, () => !!isOpen);
       const conflict = this.#confirmationConflict('setExceptionsRange', { from, to, isOpen: !!isOpen, note: cleanNote }, affected, confirmationToken);
       if (conflict) return conflict;
       const attendanceRemoved = this.#clearAffectedAttendance(s, affected, 'fermeture_periode');
-      for (const date of dates) s.scheduleExceptions[date] = { isOpen: !!isOpen, note: cleanNote };
+      for (const date of dates) s.scheduleExceptions[date] = { isOpen: !!isOpen, note: cleanNote, ...(!isOpen && retainAssignments === true ? { retainAssignments: true } : {}) };
       this.#log(s, 'Administrateur', isOpen ? 'ouverture_periode' : 'fermeture_periode', from, { to, note: cleanNote, count: dates.length, attendanceRemoved, attendanceDatesCleared: affected.length });
       return { ok: true, count: dates.length, attendanceRemoved, attendanceDatesCleared: affected.length };
     });
@@ -3693,7 +3701,7 @@ export async function requestHandler(req, res) {
     }
     if (
       (
-        ['/calendar','/join','/join-short','/admin-login','/admin','/admin/membres','/invalid'].includes(pathname)
+        ['/calendar','/join','/join-short','/admin-login','/admin','/admin/membres','/admin/fermetures','/invalid'].includes(pathname)
         || /^\/admin\/membres\/$/.test(pathname)
       )
       && req.method === 'GET'
@@ -4062,7 +4070,7 @@ export async function requestHandler(req, res) {
       const a = adminOk(req); if (!a.ok) return json(res, 401, { error: 'Accès administrateur requis.' });
       if (!sameOriginCsrfOk(req, a.cookies, 'club_admin_csrf')) return json(res, 403, { error: 'Protection de session invalide.' });
       if (limited(`admin-write:${tokenHash(a.rawSession).slice(0, 24)}`, 120)) return json(res, 429, { error: 'Trop de modifications en peu de temps.' });
-      const b = await bodyJson(req); const r = await store.setExceptionsRange(b.from, b.to, !!b.isOpen, b.note || '', { confirmationToken: String(b.confirmationToken || '') });
+      const b = await bodyJson(req); const r = await store.setExceptionsRange(b.from, b.to, !!b.isOpen, b.note || '', { confirmationToken: String(b.confirmationToken || ''), retainAssignments: b.retainAssignments === true });
       if (!r.ok) return json(res, r.status, { ...r });
       return json(res, 200, { ...r, snapshot: store.adminSnapshot() });
     }
@@ -4078,7 +4086,7 @@ export async function requestHandler(req, res) {
       const a = adminOk(req); if (!a.ok) return json(res, 401, { error: 'Accès administrateur requis.' });
       if (!sameOriginCsrfOk(req, a.cookies, 'club_admin_csrf')) return json(res, 403, { error: 'Protection de session invalide.' });
       if (limited(`admin-write:${tokenHash(a.rawSession).slice(0, 24)}`, 120)) return json(res, 429, { error: 'Trop de modifications en peu de temps.' });
-      const b = await bodyJson(req); const r = await store.setException(b.date, !!b.isOpen, b.note || '', { confirmationToken: String(b.confirmationToken || '') });
+      const b = await bodyJson(req); const r = await store.setException(b.date, !!b.isOpen, b.note || '', { confirmationToken: String(b.confirmationToken || ''), retainAssignments: b.retainAssignments === true });
       if (!r.ok) return json(res, r.status, { ...r }); return json(res, 200, { ...r, snapshot: store.adminSnapshot() });
     }
     if (pathname === '/api/admin/exception' && req.method === 'DELETE') {

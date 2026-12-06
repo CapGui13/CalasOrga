@@ -55,6 +55,10 @@
       "destination": "/index.html"
     },
     {
+      "source": "/admin/fermetures",
+      "destination": "/index.html"
+    },
+    {
       "source": "/admin",
       "destination": "/index.html"
     },
@@ -192,6 +196,15 @@
     },
     {
       "source": "/admin/membres",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store"
+        }
+      ]
+    },
+    {
+      "source": "/admin/fermetures",
       "headers": [
         {
           "key": "Cache-Control",

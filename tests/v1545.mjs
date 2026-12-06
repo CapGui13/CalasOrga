@@ -137,6 +137,50 @@ try{
   const firstDeviceStillAdmin=await api('/api/admin',{cookies:firstDeviceAdminCookies});
   assert.equal(firstDeviceStillAdmin.r.status,200,'La connexion admin du premier appareil ne doit pas être révoquée par le second.');
 
+  // Closures: preserving assignments is explicit, and never enables a write on a closed day.
+  const date=new Date(parisTodayIso()+'T12:00:00Z');
+  do { date.setUTCDate(date.getUTCDate()+1); } while(date.getUTCDay()!==1);
+  const monday=date.toISOString().slice(0,10);
+  date.setUTCDate(date.getUTCDate()+3); const thursday=date.toISOString().slice(0,10);
+  const writeAdmin=(pathname,body,method='POST')=>api(pathname,{method,body,cookies:adminCookies,csrf:adminCsrf});
+  const assign=await writeAdmin('/api/admin/assignment',{memberId:aliceId,date:monday,role:'accueil',present:true});
+  assert.equal(assign.r.status,200,JSON.stringify(assign.j));
+  const avail=await writeAdmin('/api/admin/attendance',{memberId:createdB.j.member.id,date:monday,present:true});
+  assert.equal(avail.r.status,200,JSON.stringify(avail.j));
+  const close=await writeAdmin('/api/admin/exceptions/bulk',{from:monday,to:thursday,isOpen:false,note:'Vacances de test',retainAssignments:true});
+  assert.equal(close.r.status,200,JSON.stringify(close.j));
+  assert.equal(close.j.attendanceRemoved,0);
+  assert.equal(close.j.snapshot.scheduleExceptions[monday].retainAssignments,true);
+  assert.deepEqual(close.j.snapshot.assignments[monday].accueil,[aliceId]);
+  assert.deepEqual(close.j.snapshot.assignments[monday].present,[createdB.j.member.id]);
+  const closedMember=await api('/api/me',{cookies:aliceCookies2});
+  assert.equal(closedMember.j.scheduleExceptions[monday].isOpen,false);
+  assert.equal(closedMember.j.assignments[monday],undefined);
+  const closedPublic=await api('/api/public/calendar');
+  assert.equal(closedPublic.j.scheduleExceptions[monday].isOpen,false);
+  assert.equal(closedPublic.j.assignments[monday],undefined);
+  const forbidden=await writeAdmin('/api/admin/assignment',{memberId:aliceId,date:monday,role:'tpe',present:true});
+  assert.equal(forbidden.r.status,409);
+  const forbiddenMember=await api('/api/me/attendance',{method:'POST',body:{date:monday},cookies:aliceCookies2,csrf:decodeURIComponent(aliceCookies2.club_member_csrf)});
+  assert.equal(forbiddenMember.r.status,409);
+  assert.equal((await api('/readyz')).r.status,200);
+  const backup=await api('/api/admin/backup',{cookies:adminCookies});
+  assert.equal(backup.r.status,200);
+  const validBackup=await writeAdmin('/api/admin/backup/validate',backup.j);
+  assert.equal(validBackup.r.status,200,JSON.stringify(validBackup.j));
+  const reopen=await writeAdmin('/api/admin/exceptions/reset-range',{from:monday,to:thursday});
+  assert.equal(reopen.r.status,200,JSON.stringify(reopen.j));
+  assert.equal(reopen.j.snapshot.scheduleExceptions[monday],undefined);
+  assert.deepEqual(reopen.j.snapshot.assignments[monday].accueil,[aliceId]);
+  assert.deepEqual(reopen.j.snapshot.assignments[monday].present,[createdB.j.member.id]);
+  const singleClose=await writeAdmin('/api/admin/exception',{date:monday,isOpen:false,retainAssignments:true});
+  assert.equal(singleClose.r.status,200);
+  const singleReopen=await writeAdmin('/api/admin/exception?date='+monday,{},'DELETE');
+  assert.equal(singleReopen.r.status,200);
+  assert.deepEqual(singleReopen.j.snapshot.assignments[monday].accueil,[aliceId]);
+  assert.equal((await fetch(origin+'/admin/fermetures')).status,200);
+  console.log('Closure API tests: PASS');
+
   const indexText=await fs.readFile(path.join(root,'index.html'),'utf8');
   const stylesText=await fs.readFile(path.join(root,'styles.css'),'utf8');
   const appText=await fs.readFile(path.join(root,'client.js'),'utf8');
@@ -226,8 +270,8 @@ try{
   assert.match(appText,/return shortSide<600\?'mobile':'tablet'/);
   assert.match(appText,/function calendarVisibleStart\(today=parisToday\(\),isOpen=\(\)=>false\)/);
   assert.match(appText,/function monthWeekEnvelopeDates\(/);
-  assert.match(appText,/if\(path==='\/'\)\{[\s\S]*const fresh=await netApi\('\/api\/me'\)[\s\S]*history\.replaceState\(null,''\,'\/calendar'\)/,'root must reopen an existing member session');
-  assert.match(appText,/if\(e\.status===401\)\{showMemberLinkRequired\(\);return\}/,'root without a member session must keep the personal-link screen');
+  assert.match(appText,/if\(path==='\/calendar'\|\|path==='\/'\)\{[\s\S]*const fresh=await netApi\('\/api\/me'\)[\s\S]*history\.replaceState\(null,''\,'\/calendar'\)/,'root must reopen an existing member session');
+  assert.match(appText,/if\(e\.status===401\)\{await openPublicCalendar\(\{openIfSuccessful:true\}\);return\}/,'anonymous root opens the read-only public calendar');
   assert.match(serverText,/function isoWeekStart\(iso\)/);
   assert.match(appText,/if\(!uiTouchCapable\(\)\)return'desktop'/);
   assert.match(stylesText,/STRICT 3 UI MODES/);
@@ -242,8 +286,8 @@ try{
   assert.match(appText,/function monthWeekEnvelopeDates\(/,'month pages must preserve complete cross-month weeks on desktop/tablet');
   assert.match(appText,/currentUiMode===\'tablet\'\|\|currentUiMode===\'mobile\'/,'mobile member quick actions must share tablet organization');
   assert.match(stylesText,/mobile direct-edit and full-day-edit lists now match tablet|Phone direct-edit and full-day-edit lists now match tablet/i);
-  assert.match(indexText,/\.\/styles\.css\?v=15483-android-scroll/);
-  assert.match(indexText,/\.\/client\.js\?v=15482-root-session/);
+  assert.match(indexText,/\.\/styles\.css\?v=15485-closures-1/);
+  assert.match(indexText,/\.\/client\.js\?v=15485-closures-1/);
   assert.match(indexText,/\.\/admin-desktop-enhancements\.js\?v=15474-hardening/);
   assert.doesNotMatch(desktopEnhancements,/sendLinkDirect|stopImmediatePropagation/,'mail sending must have one frontend handler only');
   assert.match(desktopEnhancementsCore,/decoratePlanningRemoveButtons/);
@@ -256,7 +300,7 @@ try{
   assert.match(vercelText,/\/admin\/admin-desktop-enhancements-core\.js/);
   // V15.47.3 : les assets doivent rester dans le sous-chemin GitHub Pages /CalasOrga/.
   const ghBase='https://capgui13.github.io/CalasOrga/';
-  for (const ref of ['./styles.css?v=15483-android-scroll','./client.js?v=15482-root-session','./admin-desktop-enhancements.js?v=15474-hardening']) {
+  for (const ref of ['./styles.css?v=15485-closures-1','./client.js?v=15485-closures-1','./admin-desktop-enhancements.js?v=15474-hardening']) {
     assert.ok(new URL(ref,ghBase).pathname.startsWith('/CalasOrga/'),`asset GitHub Pages hors sous-chemin: ${ref}`);
   }
   assert.match(desktopEnhancements,/import\('\.\/admin-desktop-enhancements-core\.js\?v=15473-github-pages-core'\)/);

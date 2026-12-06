@@ -110,13 +110,14 @@ try{
   chrome=launched.child;
   cdp=await connectCdp(launched.wsUrl);
 
-  async function newPage({mode,width,height,view='admin'}){
+  async function newPage({mode,width,height,view='admin',seedClosedDate=''}){
     const {targetId}=await cdp.send('Target.createTarget',{url:'about:blank'});
     const {sessionId}=await cdp.send('Target.attachToTarget',{targetId,flatten:true});
     await cdp.send('Runtime.enable',{},sessionId);await cdp.send('Page.enable',{},sessionId);
     await cdp.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false,screenWidth:width,screenHeight:height},sessionId);
     const tree=await cdp.send('Page.getFrameTree',{},sessionId);
-    await cdp.send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html:testHtml},sessionId);
+    const pageHtml=seedClosedDate?testHtml.replace('scheduleExceptions:{},settings:{minRequired:1}',`scheduleExceptions:{'${seedClosedDate}':{isOpen:false,retainAssignments:true}},settings:{minRequired:1}`):testHtml;
+    await cdp.send('Page.setDocumentContent',{frameId:tree.frameTree.frame.id,html:pageHtml},sessionId);
     await sleep(350);
     async function evalJs(expression){const r=await cdp.send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},sessionId);if(r.exceptionDetails)throw new Error((r.exceptionDetails.exception?.description||r.exceptionDetails.text)+' :: '+expression);return r.result.value}
     await evalJs(`CalasOrgaUiMode.set('${mode}');true`);await sleep(40);
@@ -125,6 +126,29 @@ try{
     await sleep(250);
     return {targetId,sessionId,evalJs,close:()=>cdp.send('Target.closeTarget',{targetId})}
   }
+
+  for(const [mode,width,height] of [['desktop',1440,900],['tablet',800,1100],['mobile',375,667]]){
+    const page=await newPage({mode,width,height});
+    const date=await page.evalJs(`document.querySelector('#adminScheduleBody td[data-date]').dataset.date`);
+    await page.evalJs(`document.querySelector('[data-admin-page="closures"]').click()`);await sleep(350);
+    assert.equal(await page.evalJs(`document.querySelector('[data-admin-view="closures"]').classList.contains('hidden')`),false);
+    await page.evalJs(`document.querySelector('#exceptionDate').value='${date}';document.querySelector('#exceptionForm').requestSubmit()`);await sleep(100);
+    assert.equal(await page.evalJs(`document.querySelector('#exceptionList .closure-list-item')!==null`),true);
+    await page.evalJs(`document.querySelector('[data-admin-page="calendar"]').click()`);await sleep(350);
+    const result=await page.evalJs(`(()=>{const row=document.querySelector('#adminScheduleBody .planning-closed'), card=document.querySelector('#adminScheduleMobile .planning-closed');return {cols:row?.cells.length,span:row?.cells[1]?.colSpan,label:row?.cells[1]?.textContent,roles:card?.querySelectorAll('button').length,grey:row&&getComputedStyle(row.cells[1]).backgroundColor,cardGrey:card&&getComputedStyle(card).backgroundColor}})()`);
+    assert.deepEqual(result,{cols:2,span:5,label:'Fermé',roles:0,grey:'rgb(232, 233, 234)',cardGrey:'rgb(232, 233, 234)'},mode+' closed day must merge roles');
+    await page.evalJs(`document.querySelector('[data-admin-page="closures"]').click()`);await sleep(350);
+    await page.evalJs(`document.querySelector('#exceptionList .closure-list-item button').click()`);await sleep(50);
+    await page.evalJs(`document.querySelector('#confirmAccept').click()`);await sleep(100);
+    assert.equal(await page.evalJs(`document.querySelector('#exceptionList .closure-list-item')===null`),true);
+    assert.equal(await page.evalJs(`document.querySelector('#adminScheduleBody .planning-closed')===null`),true);
+    await page.close();
+    const member=await newPage({mode,width,height,view:'member',seedClosedDate:date});
+    const memberClosed=await member.evalJs(`(()=>{const row=document.querySelector('#scheduleBody .planning-closed'), card=document.querySelector('#scheduleMobile .planning-closed');return {cols:row?.cells.length,span:row?.cells[1]?.colSpan,label:row?.cells[1]?.textContent,roles:card?.querySelectorAll('button').length,grey:row&&getComputedStyle(row.cells[1]).backgroundColor,cardGrey:card&&getComputedStyle(card).backgroundColor}})()`);
+    assert.deepEqual(memberClosed,{cols:2,span:5,label:'Fermé',roles:0,grey:'rgb(232, 233, 234)',cardGrey:'rgb(232, 233, 234)'},mode+' member closed day must merge roles');
+    await member.close();
+  }
+  console.log('Closure browser tests: PASS (desktop, tablet, mobile)');
 
   const desktop=await newPage({mode:'desktop',width:1440,height:900});
   assert.equal(await desktop.evalJs(`document.documentElement.dataset.uiMode`),'desktop');
@@ -329,7 +353,7 @@ try{
   assert.equal(await mobile.evalJs(`document.querySelector('[data-admin-page="members"]').innerText.trim()`),'Membres');
   assert.equal(await mobile.evalJs(`document.querySelector('[data-admin-page="members"]').innerText.includes('Gestion des membres')`),false);
   assert.equal(await mobile.evalJs(`(()=>{const a=[...document.querySelectorAll('.admin-tabs a')].map(x=>x.getBoundingClientRect());return a.every((r,i)=>r.left>=0&&r.right<=innerWidth+1&&(i===0||r.left>=a[i-1].right-1))})()`),true,'mobile bottom nav must fit without overlap');
-  assert.equal(await mobile.evalJs(`document.querySelectorAll('.admin-tabs a').length`),2,'mobile admin nav must expose exactly two destinations');
+  assert.equal(await mobile.evalJs(`document.querySelectorAll('.admin-tabs a').length`),3,'mobile admin nav must expose exactly three destinations');
   assert.equal(await mobile.evalJs(`(()=>{const n=document.querySelector('.admin-tabs').getBoundingClientRect();return Math.abs(((n.left+n.right)/2)-(document.documentElement.clientWidth/2))<2})()`),true,'mobile admin nav must be centered');
   assert.equal(await mobile.evalJs(`document.documentElement.scrollWidth<=innerWidth+2`),true,'mobile body must not overflow horizontally');
   assert.equal(await mobile.evalJs(`(()=>{const b=document.querySelector('#adminRoot .brand').getBoundingClientRect(),x=document.querySelector('#adminExit').getBoundingClientRect();return b.right<=x.left+1})()`),true,'mobile brand and logout must not overlap');
