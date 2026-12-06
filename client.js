@@ -409,6 +409,67 @@ function closureRange(from,to){
 function closureDateLabel(date){return new Intl.DateTimeFormat('fr-FR',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(date+'T12:00:00Z'))}
 function closureCount(from,to){return (closureRange(from,to)||[]).filter(defaultOpen).length}
 function closurePeriodLabel(group){return group.from===group.to?closureDateLabel(group.from):'Du '+closureDateLabel(group.from)+' au '+closureDateLabel(group.to)}
+// Desktop date picker: the existing native inputs remain the single source of truth.
+const closureDateFields=['bulkFrom','bulkTo'];
+let closurePickerId='',closurePickerMonth='';
+function closeClosurePicker(focus=false){
+  const id=closurePickerId;if(!id)return;
+  q('#'+id+'Picker').classList.add('hidden');q('#'+id+'Trigger').setAttribute('aria-expanded','false');
+  closurePickerId='';closurePickerMonth='';if(focus)q('#'+id+'Trigger').focus()
+}
+function refreshClosureDateLabels(){
+  for(const id of closureDateFields){const input=q('#'+id);q('#'+id+'Text').textContent=input.value?closureDateLabel(input.value):'Choisir une date';q('#'+id+'Trigger').disabled=closureBusy}
+}
+function renderClosurePicker(focusDate=''){
+  const id=closurePickerId;if(!id)return;
+  const picker=q('#'+id+'Picker'),input=q('#'+id),selected=input.value,today=parisToday();
+  const min=id==='bulkTo'?q('#bulkFrom').value:'';
+  const max=id==='bulkTo'&&min?addDays(min,365):'';
+  const month=closurePickerMonth,[y,m]=month.split('-').map(Number);
+  picker.replaceChildren();
+  const header=document.createElement('div');header.className='closure-picker-header';
+  const previous=document.createElement('button');previous.type='button';previous.className='closure-picker-nav';previous.textContent='‹';previous.setAttribute('aria-label','Mois précédent');
+  previous.disabled=!!min&&month<=monthKey(min);
+  const title=document.createElement('strong');title.textContent=monthLabel(month);title.setAttribute('aria-live','polite');
+  const next=document.createElement('button');next.type='button';next.className='closure-picker-nav';next.textContent='›';next.setAttribute('aria-label','Mois suivant');
+  next.disabled=!!max&&month>=monthKey(max);
+  const navigate=(step,buttonClass)=>{closurePickerMonth=shiftMonth(month,step);renderClosurePicker();const target=picker.querySelector(buttonClass);(target?.disabled?picker.querySelector('.closure-picker-day:not(:disabled)'):target)?.focus()};
+  previous.addEventListener('click',()=>navigate(-1,'.closure-picker-nav:first-child'));
+  next.addEventListener('click',()=>navigate(1,'.closure-picker-nav:last-child'));
+  header.append(previous,title,next);picker.append(header);
+  const grid=document.createElement('div');grid.className='closure-picker-grid';
+  for(const day of ['Lun','Mar','Mer','Jeu','Ven','Sam','Dim']){const el=document.createElement('span');el.className='closure-picker-weekday';el.textContent=day;grid.append(el)}
+  const start=(weekday(iso(y,m,1))+6)%7;
+  for(let i=0;i<42;i++){
+    const date=addDays(iso(y,m,1),i-start),button=document.createElement('button');button.type='button';button.className='closure-picker-day';button.dataset.date=date;button.textContent=String(Number(date.slice(-2)));button.setAttribute('aria-label',dayLabel(date,true));button.setAttribute('aria-pressed',String(date===selected));
+    button.classList.toggle('outside',monthKey(date)!==month);button.classList.toggle('today',date===today);button.classList.toggle('selected',date===selected);
+    if(date===today)button.setAttribute('aria-current','date');
+    button.disabled=!!((min&&date<min)||(max&&date>max));
+    button.addEventListener('click',()=>{input.value=date;input.dispatchEvent(new Event('change',{bubbles:true}));closeClosurePicker(true)});
+    button.addEventListener('keydown',e=>{
+      const offsets={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7};if(!(e.key in offsets))return;
+      e.preventDefault();const target=addDays(date,offsets[e.key]);if((min&&target<min)||(max&&target>max))return;
+      closurePickerMonth=monthKey(target);renderClosurePicker(target)
+    });grid.append(button)
+  }
+  picker.append(grid);
+  const footer=document.createElement('div');footer.className='closure-picker-footer';
+  const now=document.createElement('button');now.type='button';now.className='closure-picker-today';now.textContent='Aujourd’hui';now.disabled=!!((min&&today<min)||(max&&today>max));
+  now.addEventListener('click',()=>{input.value=today;input.dispatchEvent(new Event('change',{bubbles:true}));closeClosurePicker(true)});footer.append(now);picker.append(footer);
+  if(focusDate)picker.querySelector('[data-date="'+focusDate+'"]:not(:disabled)')?.focus()
+}
+function openClosurePicker(id){
+  if(currentUiMode!=='desktop'||closureBusy)return;
+  if(closurePickerId===id){closeClosurePicker(true);return}
+  closeClosurePicker();closurePickerId=id;const input=q('#'+id),date=input.value||parisToday();closurePickerMonth=monthKey(date);
+  q('#'+id+'Picker').classList.remove('hidden');q('#'+id+'Trigger').setAttribute('aria-expanded','true');renderClosurePicker(date)
+}
+function wireClosurePickers(){
+  for(const id of closureDateFields)q('#'+id+'Trigger').addEventListener('click',()=>openClosurePicker(id));
+  document.addEventListener('pointerdown',e=>{if(closurePickerId&&!e.target.closest('#'+closurePickerId+'Picker, #'+closurePickerId+'Trigger'))closeClosurePicker()});
+  document.addEventListener('keydown',e=>{if(closurePickerId&&e.key==='Escape'){e.preventDefault();closeClosurePicker(true)}});
+  document.addEventListener('focusin',e=>{if(closurePickerId&&!e.target.closest('#'+closurePickerId+'Picker, #'+closurePickerId+'Trigger'))closeClosurePicker()})
+}
 function updateClosureForm(){
   const from=q('#bulkFrom').value,to=q('#bulkTo').value,dates=closureRange(from,to),n=closureCount(from,to);
   q('#bulkTo').min=from;
@@ -416,12 +477,12 @@ function updateClosureForm(){
   q('#closureSubmit').disabled=closureBusy||!dates;
   q('#closureSubmit').textContent=closureDraft?'Enregistrer les modifications':'Ajouter la fermeture';
   q('#closureFormTitle').textContent=closureDraft?'Modifier la fermeture':'Programmer une fermeture';
-  q('#closureCancel').classList.toggle('hidden',!closureDraft)
+  q('#closureCancel').classList.toggle('hidden',!closureDraft);refreshClosureDateLabels()
 }
-function resetClosureForm(){closureDraft=null;closureStart=parisToday();q('#bulkFrom').value=closureStart;q('#bulkTo').value=closureStart;q('#bulkNote').value='';updateClosureForm()}
+function resetClosureForm(){closureDraft=null;closureStart=parisToday();q('#bulkFrom').value=closureStart;q('#bulkTo').value=closureStart;updateClosureForm()}
 function editClosure(group){
   if(closureBusy)return;
-  closureDraft={...group};closureStart=group.from;q('#bulkFrom').value=group.from;q('#bulkTo').value=group.to;q('#bulkNote').value=group.note;setNotice(q('#closureFeedback'));updateClosureForm();q('#bulkFrom').focus();q('#closureFormTitle').scrollIntoView({block:'nearest',behavior:'smooth'})
+  closureDraft={...group};closureStart=group.from;q('#bulkFrom').value=group.from;q('#bulkTo').value=group.to;setNotice(q('#closureFeedback'));updateClosureForm();(currentUiMode==='desktop'?q('#bulkFromTrigger'):q('#bulkFrom')).focus();q('#closureFormTitle').scrollIntoView({block:'nearest',behavior:'smooth'})
 }
 async function saveManagedPeriod(payload,btn){
   if(closureBusy)return false;
@@ -443,28 +504,24 @@ function renderClosures(){
     if(last&&last.to===addDays(date,-1)&&last.note===note&&last.open===open&&last.retain===retain&&closureRange(last.from,date))last.to=date;
     else groups.push({from:date,to:date,note,open,retain})
   }
-  const today=parisToday(),future=groups.filter(g=>!g.open&&g.to>=today),past=groups.filter(g=>!g.open&&g.to<today).reverse(),openings=groups.filter(g=>g.open);
-  q('#closureFutureCount').textContent=String(future.length);q('#closurePastCount').textContent=String(past.length);q('#closureOpenCount').textContent=String(openings.length);
-  for(const [box,items,emptyText] of [[list,future,'Aucune fermeture programmée.'],[q('#pastExceptionList'),past,'Aucune fermeture passée.'],[q('#openingList'),openings,'Aucune ouverture exceptionnelle.']]){
-    box.replaceChildren();if(!items.length){const empty=document.createElement('p');empty.className='closure-empty';empty.textContent=emptyText;box.append(empty)}
-    for(const group of items){
-      const item=document.createElement('div');item.className='closure-list-item';
-      const detail=document.createElement('div');detail.className='closure-item-detail';
-      const title=document.createElement('strong');title.textContent=group.note||(group.open?'Ouverture exceptionnelle':'Fermeture exceptionnelle');
-      const dates=document.createElement('div');dates.className='closure-item-dates';dates.textContent=closurePeriodLabel(group);
-      const status=document.createElement('div');status.className='muted small';const n=closureCount(group.from,group.to);status.textContent=group.open?'Ouverture exceptionnelle':n+' journée'+(n===1?'':'s')+' habituelle'+(n===1?'':'s')+' de club fermée'+(n===1?'':'s');
-      detail.append(title,dates,status);
-      const actions=document.createElement('div');actions.className='closure-item-actions';
-      if(!group.open){const edit=document.createElement('button');edit.type='button';edit.className='btn';edit.textContent='Modifier';edit.addEventListener('click',()=>editClosure(group));actions.append(edit)}
-      const remove=document.createElement('button');remove.type='button';remove.className='btn';remove.textContent='Supprimer';
-      remove.addEventListener('click',async()=>{
-        if(closureBusy)return;
-        if(group.open){if(group.from===group.to){if(await confirmModal('Rétablir les horaires habituels pour cette date ?', {title:'Supprimer cette exception',confirmText:'Supprimer'}))await removeException(group.from)}else await bulkException(group.from,group.to,'normal','',remove);return}
-        if(!await confirmModal('Rétablir les horaires habituels pour cette période ?', {title:'Supprimer la fermeture',confirmText:'Supprimer'}))return;
-        if(await saveManagedPeriod({previous:group,isOpen:false},remove)){if(closureDraft&&closureDraft.from===group.from&&closureDraft.to===group.to)resetClosureForm()}
-      });
-      actions.append(remove);item.append(detail,actions);box.append(item)
-    }
+  const today=parisToday(),future=groups.filter(g=>!g.open&&g.to>=today);
+  q('#closureFutureCount').textContent=String(future.length);
+  list.replaceChildren();if(!future.length){const empty=document.createElement('p');empty.className='closure-empty';empty.textContent='Aucune fermeture programmée.';list.append(empty)}
+  for(const group of future){
+    const item=document.createElement('div');item.className='closure-list-item';
+    const detail=document.createElement('div');detail.className='closure-item-detail';
+    const title=document.createElement('strong');title.className='closure-item-dates';title.textContent=closurePeriodLabel(group);
+    const status=document.createElement('div');status.className='muted small';const n=closureCount(group.from,group.to);status.textContent=n+' journée'+(n===1?'':'s')+' de club fermée'+(n===1?'':'s');
+    detail.append(title,status);
+    const actions=document.createElement('div');actions.className='closure-item-actions';
+    const edit=document.createElement('button');edit.type='button';edit.className='btn';edit.textContent='Modifier';edit.addEventListener('click',()=>editClosure(group));actions.append(edit);
+    const remove=document.createElement('button');remove.type='button';remove.className='btn';remove.textContent='Supprimer';
+    remove.addEventListener('click',async()=>{
+      if(closureBusy)return;
+      if(!await confirmModal('Rétablir les horaires habituels pour cette période ?', {title:'Supprimer la fermeture',confirmText:'Supprimer'}))return;
+      if(await saveManagedPeriod({previous:group,isOpen:false},remove)){if(closureDraft&&closureDraft.from===group.from&&closureDraft.to===group.to)resetClosureForm()}
+    });
+    actions.append(remove);item.append(detail,actions);list.append(item)
   }
 }
 
@@ -489,6 +546,7 @@ function adminPathForPage(page){
   return page==='members'?'/admin/membres':page==='closures'?'/admin/fermetures':'/admin'
 }
 function showAdminPage(page,{push=false,scroll=true}={}){
+  if(page!=='closures')closeClosurePicker();
   if(!['calendar','members','closures'].includes(page))page='calendar';
   currentAdminPage=page;
   for(const view of document.querySelectorAll('[data-admin-view]')){
@@ -3703,7 +3761,7 @@ document.addEventListener('keydown',trapModalFocus);
 q('#adminDayForm').addEventListener('submit',e=>{e.preventDefault();saveAdminDay(e.submitter)});
 q('#adminCellForm').addEventListener('submit',e=>{e.preventDefault();saveAdminCell(e.submitter)});
 q('#adminCellClose').addEventListener('click',closeAdminCellEditor);
-q('#adminCellOverlay').addEventListener('click',e=>{if(e.target===e.currentTarget)closeAdminCellEditor()});q('#bulkFrom').addEventListener('change',()=>{const from=q('#bulkFrom').value;if(q('#bulkTo').value===closureStart||q('#bulkTo').value<from||!q('#bulkTo').value)q('#bulkTo').value=from;closureStart=from;updateClosureForm()});q('#bulkTo').addEventListener('change',updateClosureForm);q('#closureCancel').addEventListener('click',()=>{resetClosureForm();setNotice(q('#closureFeedback'))});q('#bulkExceptionForm').addEventListener('submit',async e=>{e.preventDefault();if(await saveManagedPeriod({from:q('#bulkFrom').value,to:q('#bulkTo').value,note:q('#bulkNote').value,isOpen:false,previous:closureDraft},e.submitter))resetClosureForm()});q('#openingFrom').addEventListener('change',()=>{if(!q('#openingTo').value||q('#openingTo').value<q('#openingFrom').value)q('#openingTo').value=q('#openingFrom').value;q('#openingTo').min=q('#openingFrom').value});q('#openingForm').addEventListener('submit',async e=>{e.preventDefault();if(await saveManagedPeriod({from:q('#openingFrom').value,to:q('#openingTo').value,note:q('#openingNote').value,isOpen:true},e.submitter))e.target.reset()});q('#auditSearch')?.addEventListener('input',renderAudit);q('#auditAction')?.addEventListener('change',renderAudit);q('#auditClear')?.addEventListener('click',()=>{q('#auditSearch').value='';q('#auditAction').value='';renderAudit()});
+q('#adminCellOverlay').addEventListener('click',e=>{if(e.target===e.currentTarget)closeAdminCellEditor()});q('#bulkFrom').addEventListener('change',()=>{const from=q('#bulkFrom').value;if(q('#bulkTo').value===closureStart||q('#bulkTo').value<from||!q('#bulkTo').value)q('#bulkTo').value=from;closureStart=from;updateClosureForm()});q('#bulkTo').addEventListener('change',updateClosureForm);q('#closureCancel').addEventListener('click',()=>{resetClosureForm();setNotice(q('#closureFeedback'))});q('#bulkExceptionForm').addEventListener('submit',async e=>{e.preventDefault();if(await saveManagedPeriod({from:q('#bulkFrom').value,to:q('#bulkTo').value,note:closureDraft?.note||'',isOpen:false,previous:closureDraft},e.submitter))resetClosureForm()});wireClosurePickers();q('#auditSearch')?.addEventListener('input',renderAudit);q('#auditAction')?.addEventListener('change',renderAudit);q('#auditClear')?.addEventListener('click',()=>{q('#auditSearch').value='';q('#auditAction').value='';renderAudit()});
 q('#downloadPlanning').addEventListener('click',()=>{if(LOCAL)downloadBlob(`planning-presences-${parisToday()}.csv`,'text/csv;charset=utf-8',localPlanningCsv());else location.href='/api/admin/planning.csv'});q('#downloadAudit')?.addEventListener('click',()=>{if(LOCAL){const rows=[['Quand','Acteur','Action','Date'],...localState.auditLog.map(l=>[l.at,l.actor,actionLabel(l.action),l.date||''])];downloadBlob(`historique-${parisToday()}.csv`,'text/csv;charset=utf-8','\ufeff'+rows.map(r=>r.map(csvCell).join(';')).join('\r\n'))}else location.href='/api/admin/audit.csv'});q('#downloadBackup').addEventListener('click',()=>{if(LOCAL)downloadBlob(`club-presences-backup-local-${parisToday()}.json`,'application/json',JSON.stringify(localBackup(),null,2));else location.href='/api/admin/backup'});q('#restoreBackup').addEventListener('click',e=>{const f=q('#backupFile').files?.[0];if(f)restoreBackup(f,e.currentTarget);else setNotice(q('#adminError'),'Choisissez d’abord un fichier JSON.')});q('#revokeOtherAdmins').addEventListener('click',async e=>{if(!await confirmModal('Déconnecter toutes les autres sessions administrateur ?',{title:'Sessions administrateur',confirmText:'Déconnecter',danger:true}))return;const btn=e.currentTarget;setButtonBusy(btn,true,'Déconnexion…');try{const j=await netApi('/api/admin/sessions/revoke-others',{method:'POST'});applyAdminServerSnapshot(j.snapshot);renderAdmin();toast(`${j.revoked} session(s) déconnectée(s)`)}catch(e){setNotice(q('#adminError'),e.message)}finally{setButtonBusy(btn,false)}});
 q('#confirmCancel').addEventListener('click',()=>closeConfirmModal(false));q('#confirmAccept').addEventListener('click',()=>closeConfirmModal(true));q('#confirmOverlay').addEventListener('click',e=>{if(e.target===e.currentTarget)closeConfirmModal(false)});document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if(confirmResolve){closeConfirmModal(false);return}if(!q('#memberQuickPanel')?.classList.contains('hidden')){closeMemberQuick();return}if(!q('#memberCreatePanel')?.classList.contains('hidden')||!q('#memberModifyPanel')?.classList.contains('hidden')){closeMemberManagement();return}if(!q('#adminCellOverlay').classList.contains('hidden')){closeAdminCellEditor();return}if(!q('#adminCorrectionOverlay').classList.contains('hidden'))closeAdminCorrection()});
 for(const tab of document.querySelectorAll('.admin-tabs [data-admin-page]'))tab.addEventListener('click',e=>{

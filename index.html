@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-title" content="Planning Bridge">
 <meta name="robots" content="noindex,nofollow">
 <title>Planning Bridge</title>
-<link rel="stylesheet" href="./styles.css?v=15486-closures-2">
+<link rel="stylesheet" href="./styles.css?v=15487-closures-3">
 </head>
 <body>
 <main class="shell" id="appRoot">
@@ -352,21 +352,15 @@
     <div class="admin-page hidden" data-admin-view="closures">
       <section class="card spaced" id="adminExceptions">
         <div class="section-head"><h2>Fermetures du club</h2></div>
-        <p class="closure-intro muted small">Les dates fermées apparaissent en gris dans le planning. Les affectations restent enregistrées.</p>
         <div class="closure-panel">
           <h3 id="closureFormTitle">Programmer une fermeture</h3>
           <form id="bulkExceptionForm" class="closure-form">
-            <div class="closure-date-fields"><div class="field"><label for="bulkFrom">Premier jour</label><input type="date" id="bulkFrom" required></div><div class="field"><label for="bulkTo">Dernier jour inclus</label><input type="date" id="bulkTo" required></div></div>
-            <div class="field"><label for="bulkNote">Motif (facultatif)</label><input id="bulkNote" maxlength="200" placeholder="Vacances, jour férié…"></div>
+            <div class="closure-date-fields"><div class="field"><label id="bulkFromLabel" for="bulkFrom">Premier jour</label><input type="date" id="bulkFrom" class="closure-native-date" required><button type="button" class="closure-date-trigger" id="bulkFromTrigger" aria-expanded="false" aria-controls="bulkFromPicker" aria-labelledby="bulkFromLabel bulkFromText"><span id="bulkFromText"></span><span class="closure-date-chevron" aria-hidden="true">⌄</span></button><div class="closure-picker hidden" id="bulkFromPicker" role="group" aria-labelledby="bulkFromLabel"></div></div><div class="field"><label id="bulkToLabel" for="bulkTo">Dernier jour inclus</label><input type="date" id="bulkTo" class="closure-native-date" required><button type="button" class="closure-date-trigger" id="bulkToTrigger" aria-expanded="false" aria-controls="bulkToPicker" aria-labelledby="bulkToLabel bulkToText"><span id="bulkToText"></span><span class="closure-date-chevron" aria-hidden="true">⌄</span></button><div class="closure-picker hidden" id="bulkToPicker" role="group" aria-labelledby="bulkToLabel"></div></div></div>
             <div class="closure-form-footer"><p id="closureCount" class="muted small" aria-live="polite"></p><div class="closure-item-actions"><button class="btn hidden" id="closureCancel" type="button">Annuler</button><button class="btn primary" id="closureSubmit" type="submit">Ajouter la fermeture</button></div></div>
           </form>
         </div>
         <div id="closureFeedback" class="notice hidden" role="status" aria-live="polite"></div>
         <div class="closure-section"><h3>Fermetures programmées <span class="closure-total" id="closureFutureCount">0</span></h3><div id="exceptionList" class="closure-list"></div></div>
-        <details class="closure-secondary"><summary>Fermetures passées <span class="closure-total" id="closurePastCount">0</span></summary><div id="pastExceptionList" class="closure-list"></div></details>
-        <details class="closure-secondary"><summary>Ouvertures exceptionnelles <span class="closure-total" id="closureOpenCount">0</span></summary>
-          <form id="openingForm" class="closure-form"><div class="closure-date-fields"><div class="field"><label for="openingFrom">Premier jour</label><input type="date" id="openingFrom" required></div><div class="field"><label for="openingTo">Dernier jour inclus</label><input type="date" id="openingTo" required></div></div><div class="field"><label for="openingNote">Motif (facultatif)</label><input id="openingNote" maxlength="200" placeholder="Ouverture spéciale…"></div><button class="btn" type="submit">Ajouter une ouverture</button></form><div id="openingList" class="closure-list"></div>
-        </details>
       </section>
     </div>
 
@@ -377,6 +371,6 @@
   </section>
 
 </main>
-<script src="./client.js?v=15486-closures-2"></script>
+<script src="./client.js?v=15487-closures-3"></script>
 <script src="./admin-desktop-enhancements.js?v=15474-hardening"></script>
 </body></html>

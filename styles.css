@@ -9134,3 +9134,31 @@ html #adminRoot .admin-schedule-mobile .mobile-date-card.planning-closed{backgro
 #adminExceptions .closure-secondary[open] .closure-form{margin:8px 0 16px}
 #adminExceptions #closureFeedback:not(.hidden){margin:12px 0}
 @media(max-width:600px){#adminExceptions .closure-panel{padding:12px}#adminExceptions .closure-date-fields{gap:8px}#adminExceptions .closure-date-fields label{font-size:.78rem}#adminExceptions .closure-list-item{display:flex;flex-direction:column;align-items:stretch}#adminExceptions .closure-item-actions{justify-content:flex-end}#adminExceptions .closure-form-footer>.closure-item-actions{width:100%}#adminExceptions #closureSubmit{flex:1}}
+
+
+/* Fermetures : sélecteur desktop personnalisé, date native sur mobile/tablette. */
+#adminExceptions .section-head{margin-bottom:16px}
+#adminExceptions .closure-date-fields .field{position:relative}
+#adminExceptions .closure-date-trigger,#adminExceptions .closure-picker{display:none}
+html.ui-desktop #adminExceptions .closure-native-date{display:none!important}
+html.ui-desktop #adminExceptions .closure-date-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:44px;padding:10px 13px;background:#fff;border:1px solid #cdd8d0;border-radius:10px;color:#243b2e;font:inherit;text-align:left;cursor:pointer}
+html.ui-desktop #adminExceptions .closure-date-trigger:hover,html.ui-desktop #adminExceptions .closure-date-trigger[aria-expanded="true"]{border-color:#21834c;box-shadow:0 0 0 3px #21834c14}
+#adminExceptions .closure-date-chevron{font-size:19px;color:#687b6e;line-height:1}
+html.ui-desktop #adminExceptions .closure-picker:not(.hidden){display:block;position:absolute;top:calc(100% + 6px);left:0;z-index:25;width:min(320px,calc(100vw - 32px));padding:14px;border:1px solid #d5e0d9;background:#fff;border-radius:15px;box-shadow:0 14px 40px #183e2822;box-sizing:border-box}
+#adminExceptions .closure-date-fields .field:last-child .closure-picker{left:auto;right:0}
+#adminExceptions .closure-picker-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+#adminExceptions .closure-picker-header strong{text-transform:capitalize;font-size:15px;color:#1b3425}
+#adminExceptions .closure-picker-nav,#adminExceptions .closure-picker-day,#adminExceptions .closure-picker-today{font:inherit;cursor:pointer;background:transparent;border:0;border-radius:8px;color:#243b2e;box-shadow:none;padding:0;min-width:0;min-height:0}
+#adminExceptions .closure-picker-nav{width:34px;height:34px;font-size:23px;background:#f3f6f4}
+#adminExceptions .closure-picker-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;text-align:center}
+#adminExceptions .closure-picker-weekday{font-size:11px;font-weight:650;color:#77867b;padding:6px 0}
+#adminExceptions .closure-picker-day{aspect-ratio:1;font-size:13px;font-variant-numeric:tabular-nums}
+#adminExceptions .closure-picker-day.outside{color:#8e9b91}
+#adminExceptions .closure-picker-day.today{box-shadow:inset 0 0 0 1px #21834c;font-weight:700}
+#adminExceptions .closure-picker-day.selected{background:#216c4a;color:#fff;font-weight:700}
+#adminExceptions .closure-picker-day:hover:not(:disabled):not(.selected),#adminExceptions .closure-picker-nav:hover:not(:disabled){background:#e8f4ec;color:#17633a}
+#adminExceptions .closure-picker button:disabled{opacity:.3;cursor:default}
+#adminExceptions .closure-picker button:focus-visible,#adminExceptions .closure-date-trigger:focus-visible{outline:2px solid #278650;outline-offset:2px}
+#adminExceptions .closure-picker-footer{display:flex;justify-content:flex-end;margin-top:12px;padding-top:10px;border-top:1px solid #e6ece8}
+#adminExceptions .closure-picker-today{color:#216c4a;font-size:13px;font-weight:650;padding:7px 10px;background:#f0f6f2}
+#adminExceptions .closure-item-dates{font-size:1rem;font-weight:650}
