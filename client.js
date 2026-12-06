@@ -379,30 +379,95 @@ function appendClosedPlanningDay(row,body,mobile,date,weekIndex,kind){
   const closed=document.createElement('div');closed.className='planning-closed-cell';closed.textContent='Fermé';card.append(closed);
   mobile.append(card)
 }
+function applyManagedCalendarPeriod(state, payload, range, normalOpen, today){
+  const {previous,from,to,isOpen,note}=payload;
+  const error=(message,status=409)=>({ok:false,status,error:message});
+  if(typeof isOpen!=='boolean'||(previous&&isOpen))return error('Modification invalide.',400);
+  const old=previous?range(previous.from,previous.to):[];
+  const next=from||to?range(from,to):[];
+  if(!old||!next||(!old.length&&!next.length))return error('Période invalide (366 jours maximum).',400);
+  const exceptions=state.scheduleExceptions||{}, oldSet=new Set(old), nextSet=new Set(next);
+  for(const date of old){
+    const ex=exceptions[date];
+    if(ex?.isOpen!==false||String(ex.note||'')!==String(previous.note||'')||(ex.retainAssignments===true)!==(previous.retain===true))return error('Cette fermeture a changé. Actualisez le planning avant de réessayer.');
+  }
+  for(const date of next)if(!oldSet.has(date)&&Object.hasOwn(exceptions,date))return error('Une exception existe déjà le '+date.split('-').reverse().join('/')+'. Modifiez-la séparément.');
+  for(const date of old)if(!nextSet.has(date)&&date>=today&&!normalOpen(date)&&((state.attendance?.[date]||[]).length||Object.values(state.roleAssignments?.[date]||{}).some(ids=>ids.length)))return error('Des affectations sont conservées sur une date hors horaires habituels. Rétablissez cette ouverture avant de supprimer la fermeture.');
+  if(Object.keys(exceptions).length-old.length+next.length>5000)return error('Limite d’exceptions calendrier atteinte.');
+  const updated={...exceptions};
+  for(const date of old)delete updated[date];
+  for(const date of next)updated[date]={isOpen,note:String(note||'').trim().slice(0,200),...(!isOpen?{retainAssignments:true}:{})};
+  state.scheduleExceptions=updated;
+  return {ok:true,count:next.length};
+}
+
+let closureDraft=null,closureBusy=false,closureStart='';
+function closureRange(from,to){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to)||from>to||addDays(from,0)!==from||addDays(to,0)!==to)return null;
+  const dates=[];for(let d=from;d<=to;d=addDays(d,1)){if(dates.length===366)return null;dates.push(d)}return dates
+}
+function closureDateLabel(date){return new Intl.DateTimeFormat('fr-FR',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(date+'T12:00:00Z'))}
+function closureCount(from,to){return (closureRange(from,to)||[]).filter(defaultOpen).length}
+function closurePeriodLabel(group){return group.from===group.to?closureDateLabel(group.from):'Du '+closureDateLabel(group.from)+' au '+closureDateLabel(group.to)}
+function updateClosureForm(){
+  const from=q('#bulkFrom').value,to=q('#bulkTo').value,dates=closureRange(from,to),n=closureCount(from,to);
+  q('#bulkTo').min=from;
+  q('#closureCount').textContent=dates?(n+' journée'+(n===1?'':'s')+' habituelle'+(n===1?'':'s')+' de club concernée'+(n===1?'':'s')):'Choisissez une période valide (366 jours maximum).';
+  q('#closureSubmit').disabled=closureBusy||!dates;
+  q('#closureSubmit').textContent=closureDraft?'Enregistrer les modifications':'Ajouter la fermeture';
+  q('#closureFormTitle').textContent=closureDraft?'Modifier la fermeture':'Programmer une fermeture';
+  q('#closureCancel').classList.toggle('hidden',!closureDraft)
+}
+function resetClosureForm(){closureDraft=null;closureStart=parisToday();q('#bulkFrom').value=closureStart;q('#bulkTo').value=closureStart;q('#bulkNote').value='';updateClosureForm()}
+function editClosure(group){
+  if(closureBusy)return;
+  closureDraft={...group};closureStart=group.from;q('#bulkFrom').value=group.from;q('#bulkTo').value=group.to;q('#bulkNote').value=group.note;setNotice(q('#closureFeedback'));updateClosureForm();q('#bulkFrom').focus();q('#closureFormTitle').scrollIntoView({block:'nearest',behavior:'smooth'})
+}
+async function saveManagedPeriod(payload,btn){
+  if(closureBusy)return false;
+  const feedback=q('#closureFeedback');setNotice(feedback);feedback.classList.remove('ok');feedback.classList.add('error');
+  if(adminPlanningHasWork()){setNotice(feedback,'Une modification du planning est en cours. Réessayez après son enregistrement.');return false}
+  closureBusy=true;setButtonBusy(btn,true);updateClosureForm();
+  try{
+    if(LOCAL){const result=applyManagedCalendarPeriod(localState,payload,closureRange,defaultOpen,parisToday());if(!result.ok)throw new Error(result.error);audit('Administrateur',payload.isOpen?'ouverture_periode':'fermeture_periode',payload.from||payload.previous.from);saveLocal();adminData=localAdminSnapshot()}
+    else{const j=await netApi('/api/admin/exceptions/bulk',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,managePeriod:true})});applyAdminServerSnapshot(j.snapshot)}
+    renderAdmin();feedback.classList.remove('error');feedback.classList.add('ok');setNotice(feedback,payload.from?(payload.isOpen?'Ouverture enregistrée.':payload.previous?'Fermeture modifiée.':'Fermeture ajoutée.'):'Fermeture supprimée.');return true
+  }catch(e){setNotice(feedback,e.message);return false}finally{closureBusy=false;setButtonBusy(btn,false);updateClosureForm()}
+}
 function renderClosures(){
   const list=q('#exceptionList');if(!list||!adminData)return;
-  list.replaceChildren();
+  if(!closureStart)resetClosureForm();
   const groups=[];
   for(const [date,ex] of Object.entries(adminData.scheduleExceptions||{}).sort(([a],[b])=>a.localeCompare(b))){
-    const note=String(ex.note||''),open=ex.isOpen===true,last=groups[groups.length-1];
-    if(last&&last.to===addDays(date,-1)&&last.note===note&&last.open===open)last.to=date;
-    else groups.push({from:date,to:date,note,open})
+    const note=String(ex.note||''),open=ex.isOpen===true,retain=ex.retainAssignments===true,last=groups[groups.length-1];
+    if(last&&last.to===addDays(date,-1)&&last.note===note&&last.open===open&&last.retain===retain&&closureRange(last.from,date))last.to=date;
+    else groups.push({from:date,to:date,note,open,retain})
   }
-  if(!groups.length){const empty=document.createElement('p');empty.className='muted small';empty.textContent='Aucune fermeture ni exception enregistrée.';list.append(empty);return}
-  for(const group of groups){
-    const item=document.createElement('div');item.className='closure-list-item';
-    const detail=document.createElement('div');
-    const title=document.createElement('strong');title.textContent=group.from===group.to?dayLabel(group.from,true):`${dayLabel(group.from,true)} — ${dayLabel(group.to,true)}`;
-    const status=document.createElement('div');status.className='muted small';status.textContent=(group.open?'Ouverture exceptionnelle':'Fermé')+(group.note?' · '+group.note:'');
-    detail.append(title,status);
-    const remove=document.createElement('button');remove.type='button';remove.className='btn';remove.textContent='Supprimer';
-    remove.addEventListener('click',async()=>{
-      if(group.from===group.to){if(await confirmModal('Rétablir les horaires habituels pour cette date ?', {title:'Supprimer cette exception',confirmText:'Supprimer'}))await removeException(group.from)}
-      else await bulkException(group.from,group.to,'normal','',remove)
-    });
-    item.append(detail,remove);list.append(item)
+  const today=parisToday(),future=groups.filter(g=>!g.open&&g.to>=today),past=groups.filter(g=>!g.open&&g.to<today).reverse(),openings=groups.filter(g=>g.open);
+  q('#closureFutureCount').textContent=String(future.length);q('#closurePastCount').textContent=String(past.length);q('#closureOpenCount').textContent=String(openings.length);
+  for(const [box,items,emptyText] of [[list,future,'Aucune fermeture programmée.'],[q('#pastExceptionList'),past,'Aucune fermeture passée.'],[q('#openingList'),openings,'Aucune ouverture exceptionnelle.']]){
+    box.replaceChildren();if(!items.length){const empty=document.createElement('p');empty.className='closure-empty';empty.textContent=emptyText;box.append(empty)}
+    for(const group of items){
+      const item=document.createElement('div');item.className='closure-list-item';
+      const detail=document.createElement('div');detail.className='closure-item-detail';
+      const title=document.createElement('strong');title.textContent=group.note||(group.open?'Ouverture exceptionnelle':'Fermeture exceptionnelle');
+      const dates=document.createElement('div');dates.className='closure-item-dates';dates.textContent=closurePeriodLabel(group);
+      const status=document.createElement('div');status.className='muted small';const n=closureCount(group.from,group.to);status.textContent=group.open?'Ouverture exceptionnelle':n+' journée'+(n===1?'':'s')+' habituelle'+(n===1?'':'s')+' de club fermée'+(n===1?'':'s');
+      detail.append(title,dates,status);
+      const actions=document.createElement('div');actions.className='closure-item-actions';
+      if(!group.open){const edit=document.createElement('button');edit.type='button';edit.className='btn';edit.textContent='Modifier';edit.addEventListener('click',()=>editClosure(group));actions.append(edit)}
+      const remove=document.createElement('button');remove.type='button';remove.className='btn';remove.textContent='Supprimer';
+      remove.addEventListener('click',async()=>{
+        if(closureBusy)return;
+        if(group.open){if(group.from===group.to){if(await confirmModal('Rétablir les horaires habituels pour cette date ?', {title:'Supprimer cette exception',confirmText:'Supprimer'}))await removeException(group.from)}else await bulkException(group.from,group.to,'normal','',remove);return}
+        if(!await confirmModal('Rétablir les horaires habituels pour cette période ?', {title:'Supprimer la fermeture',confirmText:'Supprimer'}))return;
+        if(await saveManagedPeriod({previous:group,isOpen:false},remove)){if(closureDraft&&closureDraft.from===group.from&&closureDraft.to===group.to)resetClosureForm()}
+      });
+      actions.append(remove);item.append(detail,actions);box.append(item)
+    }
   }
 }
+
 
 function assignmentCoverage(data,s){const a=data.assignments?.[s]||{};const filled=CORE_ROLE_KEYS.filter(role=>(a[role]||[]).length>0),missing=CORE_ROLE_KEYS.filter(role=>(a[role]||[]).length===0);return{covered:missing.length===0,filled:filled.length,missing}}
 function dayLabel(s,longYear=false){const[y,m,d]=s.split('-').map(Number);return new Intl.DateTimeFormat('fr-FR',{weekday:'long',day:'numeric',month:'long',...(longYear?{year:'numeric'}:{}),timeZone:'UTC'}).format(new Date(Date.UTC(y,m-1,d)))}
@@ -3638,7 +3703,7 @@ document.addEventListener('keydown',trapModalFocus);
 q('#adminDayForm').addEventListener('submit',e=>{e.preventDefault();saveAdminDay(e.submitter)});
 q('#adminCellForm').addEventListener('submit',e=>{e.preventDefault();saveAdminCell(e.submitter)});
 q('#adminCellClose').addEventListener('click',closeAdminCellEditor);
-q('#adminCellOverlay').addEventListener('click',e=>{if(e.target===e.currentTarget)closeAdminCellEditor()});q('#exceptionForm').addEventListener('submit',e=>{e.preventDefault();setException(q('#exceptionDate').value,q('#exceptionState').value==='open',q('#exceptionNote').value,e.submitter)});q('#bulkExceptionForm').addEventListener('submit',e=>{e.preventDefault();bulkException(q('#bulkFrom').value,q('#bulkTo').value,q('#bulkState').value,q('#bulkNote').value,e.submitter)});q('#auditSearch')?.addEventListener('input',renderAudit);q('#auditAction')?.addEventListener('change',renderAudit);q('#auditClear')?.addEventListener('click',()=>{q('#auditSearch').value='';q('#auditAction').value='';renderAudit()});
+q('#adminCellOverlay').addEventListener('click',e=>{if(e.target===e.currentTarget)closeAdminCellEditor()});q('#bulkFrom').addEventListener('change',()=>{const from=q('#bulkFrom').value;if(q('#bulkTo').value===closureStart||q('#bulkTo').value<from||!q('#bulkTo').value)q('#bulkTo').value=from;closureStart=from;updateClosureForm()});q('#bulkTo').addEventListener('change',updateClosureForm);q('#closureCancel').addEventListener('click',()=>{resetClosureForm();setNotice(q('#closureFeedback'))});q('#bulkExceptionForm').addEventListener('submit',async e=>{e.preventDefault();if(await saveManagedPeriod({from:q('#bulkFrom').value,to:q('#bulkTo').value,note:q('#bulkNote').value,isOpen:false,previous:closureDraft},e.submitter))resetClosureForm()});q('#openingFrom').addEventListener('change',()=>{if(!q('#openingTo').value||q('#openingTo').value<q('#openingFrom').value)q('#openingTo').value=q('#openingFrom').value;q('#openingTo').min=q('#openingFrom').value});q('#openingForm').addEventListener('submit',async e=>{e.preventDefault();if(await saveManagedPeriod({from:q('#openingFrom').value,to:q('#openingTo').value,note:q('#openingNote').value,isOpen:true},e.submitter))e.target.reset()});q('#auditSearch')?.addEventListener('input',renderAudit);q('#auditAction')?.addEventListener('change',renderAudit);q('#auditClear')?.addEventListener('click',()=>{q('#auditSearch').value='';q('#auditAction').value='';renderAudit()});
 q('#downloadPlanning').addEventListener('click',()=>{if(LOCAL)downloadBlob(`planning-presences-${parisToday()}.csv`,'text/csv;charset=utf-8',localPlanningCsv());else location.href='/api/admin/planning.csv'});q('#downloadAudit')?.addEventListener('click',()=>{if(LOCAL){const rows=[['Quand','Acteur','Action','Date'],...localState.auditLog.map(l=>[l.at,l.actor,actionLabel(l.action),l.date||''])];downloadBlob(`historique-${parisToday()}.csv`,'text/csv;charset=utf-8','\ufeff'+rows.map(r=>r.map(csvCell).join(';')).join('\r\n'))}else location.href='/api/admin/audit.csv'});q('#downloadBackup').addEventListener('click',()=>{if(LOCAL)downloadBlob(`club-presences-backup-local-${parisToday()}.json`,'application/json',JSON.stringify(localBackup(),null,2));else location.href='/api/admin/backup'});q('#restoreBackup').addEventListener('click',e=>{const f=q('#backupFile').files?.[0];if(f)restoreBackup(f,e.currentTarget);else setNotice(q('#adminError'),'Choisissez d’abord un fichier JSON.')});q('#revokeOtherAdmins').addEventListener('click',async e=>{if(!await confirmModal('Déconnecter toutes les autres sessions administrateur ?',{title:'Sessions administrateur',confirmText:'Déconnecter',danger:true}))return;const btn=e.currentTarget;setButtonBusy(btn,true,'Déconnexion…');try{const j=await netApi('/api/admin/sessions/revoke-others',{method:'POST'});applyAdminServerSnapshot(j.snapshot);renderAdmin();toast(`${j.revoked} session(s) déconnectée(s)`)}catch(e){setNotice(q('#adminError'),e.message)}finally{setButtonBusy(btn,false)}});
 q('#confirmCancel').addEventListener('click',()=>closeConfirmModal(false));q('#confirmAccept').addEventListener('click',()=>closeConfirmModal(true));q('#confirmOverlay').addEventListener('click',e=>{if(e.target===e.currentTarget)closeConfirmModal(false)});document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if(confirmResolve){closeConfirmModal(false);return}if(!q('#memberQuickPanel')?.classList.contains('hidden')){closeMemberQuick();return}if(!q('#memberCreatePanel')?.classList.contains('hidden')||!q('#memberModifyPanel')?.classList.contains('hidden')){closeMemberManagement();return}if(!q('#adminCellOverlay').classList.contains('hidden')){closeAdminCellEditor();return}if(!q('#adminCorrectionOverlay').classList.contains('hidden'))closeAdminCorrection()});
 for(const tab of document.querySelectorAll('.admin-tabs [data-admin-page]'))tab.addEventListener('click',e=>{

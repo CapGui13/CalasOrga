@@ -251,6 +251,28 @@ function isoDateRange(from, to, maxDays = 366) {
   return out;
 }
 
+function applyManagedCalendarPeriod(state, payload, range, normalOpen, today){
+  const {previous,from,to,isOpen,note}=payload;
+  const error=(message,status=409)=>({ok:false,status,error:message});
+  if(typeof isOpen!=='boolean'||(previous&&isOpen))return error('Modification invalide.',400);
+  const old=previous?range(previous.from,previous.to):[];
+  const next=from||to?range(from,to):[];
+  if(!old||!next||(!old.length&&!next.length))return error('Période invalide (366 jours maximum).',400);
+  const exceptions=state.scheduleExceptions||{}, oldSet=new Set(old), nextSet=new Set(next);
+  for(const date of old){
+    const ex=exceptions[date];
+    if(ex?.isOpen!==false||String(ex.note||'')!==String(previous.note||'')||(ex.retainAssignments===true)!==(previous.retain===true))return error('Cette fermeture a changé. Actualisez le planning avant de réessayer.');
+  }
+  for(const date of next)if(!oldSet.has(date)&&Object.hasOwn(exceptions,date))return error('Une exception existe déjà le '+date.split('-').reverse().join('/')+'. Modifiez-la séparément.');
+  for(const date of old)if(!nextSet.has(date)&&date>=today&&!normalOpen(date)&&((state.attendance?.[date]||[]).length||Object.values(state.roleAssignments?.[date]||{}).some(ids=>ids.length)))return error('Des affectations sont conservées sur une date hors horaires habituels. Rétablissez cette ouverture avant de supprimer la fermeture.');
+  if(Object.keys(exceptions).length-old.length+next.length>5000)return error('Limite d’exceptions calendrier atteinte.');
+  const updated={...exceptions};
+  for(const date of old)delete updated[date];
+  for(const date of next)updated[date]={isOpen,note:String(note||'').trim().slice(0,200),...(!isOpen?{retainAssignments:true}:{})};
+  state.scheduleExceptions=updated;
+  return {ok:true,count:next.length};
+}
+
 function sanitizeName(name) {
   const clean = String(name || '').trim().replace(/\s+/g, ' ');
   if (clean.length < 1 || clean.length > 80) return null;
@@ -2883,6 +2905,14 @@ class FileStore {
     });
   }
 
+  async manageCalendarPeriod(payload) {
+    return this.mutate(s=>{
+      const result=applyManagedCalendarPeriod(s,payload,isoDateRange,defaultIsOpen,parisToday(this.now()));
+      if(result.ok)this.#log(s,'Administrateur',payload.previous?(payload.from?'fermeture_periode_modifiee':'exceptions_periode_supprimees'):(payload.isOpen?'ouverture_periode':'fermeture_periode'),payload.from||payload.previous.from,{to:payload.to||payload.previous.to});
+      return result;
+    });
+  }
+
   async setExceptionsRange(from, to, isOpen, note = '', { confirmationToken = '', retainAssignments = false } = {}) {
     const dates = isoDateRange(from, to, 366);
     if (!dates) return { ok: false, status: 400, error: 'Période invalide ou trop longue.' };
@@ -4070,7 +4100,7 @@ export async function requestHandler(req, res) {
       const a = adminOk(req); if (!a.ok) return json(res, 401, { error: 'Accès administrateur requis.' });
       if (!sameOriginCsrfOk(req, a.cookies, 'club_admin_csrf')) return json(res, 403, { error: 'Protection de session invalide.' });
       if (limited(`admin-write:${tokenHash(a.rawSession).slice(0, 24)}`, 120)) return json(res, 429, { error: 'Trop de modifications en peu de temps.' });
-      const b = await bodyJson(req); const r = await store.setExceptionsRange(b.from, b.to, !!b.isOpen, b.note || '', { confirmationToken: String(b.confirmationToken || ''), retainAssignments: b.retainAssignments === true });
+      const b = await bodyJson(req); const r = b.managePeriod === true ? await store.manageCalendarPeriod(b) : await store.setExceptionsRange(b.from, b.to, !!b.isOpen, b.note || '', { confirmationToken: String(b.confirmationToken || ''), retainAssignments: b.retainAssignments === true });
       if (!r.ok) return json(res, r.status, { ...r });
       return json(res, 200, { ...r, snapshot: store.adminSnapshot() });
     }

@@ -168,7 +168,16 @@ try{
   assert.equal(backup.r.status,200);
   const validBackup=await writeAdmin('/api/admin/backup/validate',backup.j);
   assert.equal(validBackup.r.status,200,JSON.stringify(validBackup.j));
-  const reopen=await writeAdmin('/api/admin/exceptions/reset-range',{from:monday,to:thursday});
+  const conflict=await writeAdmin('/api/admin/exceptions/bulk',{managePeriod:true,from:monday,to:thursday,isOpen:false,note:'Collision'});
+  assert.equal(conflict.r.status,409);
+  const previous={from:monday,to:thursday,note:'Vacances de test',retain:true};
+  const edit=await writeAdmin('/api/admin/exceptions/bulk',{managePeriod:true,previous,from:monday,to:monday,isOpen:false,note:'Modifiée'});
+  assert.equal(edit.r.status,200,JSON.stringify(edit.j));
+  assert.equal(edit.j.snapshot.scheduleExceptions[thursday],undefined);
+  assert.deepEqual(edit.j.snapshot.assignments[monday].accueil,[aliceId]);
+  const stale=await writeAdmin('/api/admin/exceptions/bulk',{managePeriod:true,previous,isOpen:false});
+  assert.equal(stale.r.status,409);
+  const reopen=await writeAdmin('/api/admin/exceptions/bulk',{managePeriod:true,previous:{from:monday,to:monday,note:'Modifiée',retain:true},isOpen:false});
   assert.equal(reopen.r.status,200,JSON.stringify(reopen.j));
   assert.equal(reopen.j.snapshot.scheduleExceptions[monday],undefined);
   assert.deepEqual(reopen.j.snapshot.assignments[monday].accueil,[aliceId]);
@@ -286,8 +295,8 @@ try{
   assert.match(appText,/function monthWeekEnvelopeDates\(/,'month pages must preserve complete cross-month weeks on desktop/tablet');
   assert.match(appText,/currentUiMode===\'tablet\'\|\|currentUiMode===\'mobile\'/,'mobile member quick actions must share tablet organization');
   assert.match(stylesText,/mobile direct-edit and full-day-edit lists now match tablet|Phone direct-edit and full-day-edit lists now match tablet/i);
-  assert.match(indexText,/\.\/styles\.css\?v=15485-closures-1/);
-  assert.match(indexText,/\.\/client\.js\?v=15485-closures-1/);
+  assert.match(indexText,/\.\/styles\.css\?v=15486-closures-2/);
+  assert.match(indexText,/\.\/client\.js\?v=15486-closures-2/);
   assert.match(indexText,/\.\/admin-desktop-enhancements\.js\?v=15474-hardening/);
   assert.doesNotMatch(desktopEnhancements,/sendLinkDirect|stopImmediatePropagation/,'mail sending must have one frontend handler only');
   assert.match(desktopEnhancementsCore,/decoratePlanningRemoveButtons/);
@@ -300,7 +309,7 @@ try{
   assert.match(vercelText,/\/admin\/admin-desktop-enhancements-core\.js/);
   // V15.47.3 : les assets doivent rester dans le sous-chemin GitHub Pages /CalasOrga/.
   const ghBase='https://capgui13.github.io/CalasOrga/';
-  for (const ref of ['./styles.css?v=15485-closures-1','./client.js?v=15485-closures-1','./admin-desktop-enhancements.js?v=15474-hardening']) {
+  for (const ref of ['./styles.css?v=15486-closures-2','./client.js?v=15486-closures-2','./admin-desktop-enhancements.js?v=15474-hardening']) {
     assert.ok(new URL(ref,ghBase).pathname.startsWith('/CalasOrga/'),`asset GitHub Pages hors sous-chemin: ${ref}`);
   }
   assert.match(desktopEnhancements,/import\('\.\/admin-desktop-enhancements-core\.js\?v=15473-github-pages-core'\)/);

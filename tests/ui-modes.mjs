@@ -132,13 +132,16 @@ try{
     const date=await page.evalJs(`document.querySelector('#adminScheduleBody td[data-date]').dataset.date`);
     await page.evalJs(`document.querySelector('[data-admin-page="closures"]').click()`);await sleep(350);
     assert.equal(await page.evalJs(`document.querySelector('[data-admin-view="closures"]').classList.contains('hidden')`),false);
-    await page.evalJs(`document.querySelector('#exceptionDate').value='${date}';document.querySelector('#exceptionForm').requestSubmit()`);await sleep(100);
+    await page.evalJs(`document.querySelector('#bulkFrom').value='${date}';document.querySelector('#bulkTo').value='${date}';document.querySelector('#bulkExceptionForm').requestSubmit()`);await sleep(100);
     assert.equal(await page.evalJs(`document.querySelector('#exceptionList .closure-list-item')!==null`),true);
+    await page.evalJs(`document.querySelector('#exceptionList .closure-list-item button').click();document.querySelector('#bulkNote').value='Vacances test';document.querySelector('#bulkExceptionForm').requestSubmit()`);await sleep(100);
+    assert.equal(await page.evalJs(`document.querySelector('#exceptionList .closure-list-item strong').textContent`),'Vacances test');
+    assert.equal(await page.evalJs(`document.querySelector('#closureFutureCount').textContent`),'1');
     await page.evalJs(`document.querySelector('[data-admin-page="calendar"]').click()`);await sleep(350);
     const result=await page.evalJs(`(()=>{const row=document.querySelector('#adminScheduleBody .planning-closed'), card=document.querySelector('#adminScheduleMobile .planning-closed');return {cols:row?.cells.length,span:row?.cells[1]?.colSpan,label:row?.cells[1]?.textContent,roles:card?.querySelectorAll('button').length,grey:row&&getComputedStyle(row.cells[1]).backgroundColor,cardGrey:card&&getComputedStyle(card).backgroundColor}})()`);
     assert.deepEqual(result,{cols:2,span:5,label:'Fermé',roles:0,grey:'rgb(232, 233, 234)',cardGrey:'rgb(232, 233, 234)'},mode+' closed day must merge roles');
     await page.evalJs(`document.querySelector('[data-admin-page="closures"]').click()`);await sleep(350);
-    await page.evalJs(`document.querySelector('#exceptionList .closure-list-item button').click()`);await sleep(50);
+    await page.evalJs(`document.querySelector('#exceptionList .closure-list-item button:last-child').click()`);await sleep(50);
     await page.evalJs(`document.querySelector('#confirmAccept').click()`);await sleep(100);
     assert.equal(await page.evalJs(`document.querySelector('#exceptionList .closure-list-item')===null`),true);
     assert.equal(await page.evalJs(`document.querySelector('#adminScheduleBody .planning-closed')===null`),true);
