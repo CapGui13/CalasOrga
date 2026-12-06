@@ -9162,3 +9162,35 @@ html.ui-desktop #adminExceptions .closure-picker:not(.hidden){display:block;posi
 #adminExceptions .closure-picker-footer{display:flex;justify-content:flex-end;margin-top:12px;padding-top:10px;border-top:1px solid #e6ece8}
 #adminExceptions .closure-picker-today{color:#216c4a;font-size:13px;font-weight:650;padding:7px 10px;background:#f0f6f2}
 #adminExceptions .closure-item-dates{font-size:1rem;font-weight:650}
+
+
+/* Fermetures : deux dates côte à côte, y compris sur les petits iPhone. */
+html.ui-mobile #adminExceptions .closure-date-fields{
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px;
+  min-width:0;
+}
+html.ui-mobile #adminExceptions .closure-date-fields .field{
+  width:100%;min-width:0;max-width:100%;box-sizing:border-box;
+}
+html.ui-mobile #adminExceptions input.closure-native-date{
+  display:block;
+  -webkit-appearance:none;appearance:none;
+  width:100%!important;min-width:0!important;max-width:100%!important;
+  min-inline-size:0;max-inline-size:100%;box-sizing:border-box;
+  margin:0;padding-inline:6px!important;
+}
+html.ui-mobile #adminExceptions input.closure-native-date::-webkit-date-and-time-value{
+  min-width:0;margin:0;text-align:left;
+}
+html.ui-mobile #adminExceptions input.closure-native-date::-webkit-datetime-edit{
+  min-width:0;padding:0;
+}
+html.ui-mobile #adminExceptions input.closure-native-date::-webkit-calendar-picker-indicator{
+  width:14px;height:14px;margin:0;padding:0;
+}
+@media(max-width:360px){
+  html.ui-mobile #adminExceptions{padding-inline:10px}
+  html.ui-mobile #adminExceptions .closure-panel{padding-inline:9px}
+  html.ui-mobile #adminExceptions .closure-date-fields{gap:6px}
+}
