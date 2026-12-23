@@ -2048,7 +2048,7 @@ class FileStore {
     if (!valid.ok) return valid;
     const currentHash = tokenHash(currentAdminSessionRaw || '');
     return this.mutate((s) => {
-      const keepAdmin = s.sessions.find((rec) => rec.kind === 'admin' && rec.tokenHash === currentHash && this.#sessionAlive(rec));
+      const currentAdmin = s.sessions.find((rec) => rec.kind === 'admin' && rec.tokenHash === currentHash && this.#sessionAlive(rec));
       const restoredIds = new Set(valid.state.members.map((m) => m.id));
       const restoredActiveIds = new Set(valid.state.members.filter((m) => m.active).map((m) => m.id));
       const preservedMemberTokens = clone((s.memberTokens || []).filter((rec) => restoredIds.has(rec.memberId)));
@@ -2064,23 +2064,34 @@ class FileStore {
       const preservedActiveLinks = preservedMemberTokens.filter((rec) => rec.active).length;
       const backupActiveLinksIgnored = valid.state.memberTokens.filter((rec) => rec.active).length;
       const next = clone(valid.state);
+      const currentMembers = new Map(s.members.map((member) => [member.id, member]));
+      // Les privilèges sont une décision d'accès actuelle, jamais une donnée à restaurer.
+      for (const member of next.members) {
+        const current = currentMembers.get(member.id);
+        member.adminPrivilege = member.active && current?.active === true && current.adminPrivilege === true;
+      }
+      const keepAdmin = currentAdmin && (!currentAdmin.sourceMemberId || next.members.some((member) => member.id === currentAdmin.sourceMemberId && member.active && member.adminPrivilege));
       // Une restauration remet les données métier, jamais les credentials du fichier importé.
       // Les liens actuellement valides restent valides pour les membres encore présents/actifs.
       // Un ancien lien révoqué ne peut donc pas ressusciter via une vieille sauvegarde.
       next.memberTokens = preservedMemberTokens;
-      next.sessions = keepAdmin ? [clone(keepAdmin)] : [];
+      next.sessions = keepAdmin ? [clone(currentAdmin)] : [];
+      const probe = new FileStore(this.filePath, { now: this.now });
+      probe.state = next;
+      const integrity = probe.integrityReport();
+      if (!integrity.ok) return { ok: false, status: 409, error: 'La restauration produirait un état incohérent : ' + integrity.issues.slice(0, 5).join(', ') + '.' };
       for (const key of Object.keys(s)) delete s[key];
       Object.assign(s, next);
       this.#log(s, 'Administrateur', 'sauvegarde_importee', null, {
         exportedAt: safeIsoInstant(payload.exportedAt) || '',
         formatVersion: Number(payload.formatVersion),
         warnings: valid.warnings,
-        credentialPolicy: 'preserve_current_links_ignore_backup_links',
+        credentialPolicy: 'preserve_current_links_and_privileges_ignore_backup_credentials',
         preservedActiveLinks,
         backupActiveLinksIgnored,
         linksRevokedBecauseMemberInactive
       });
-      return { ok: true, warnings: valid.warnings, preservedActiveLinks, backupActiveLinksIgnored };
+      return { ok: true, warnings: valid.warnings, preservedActiveLinks, backupActiveLinksIgnored, reauthenticationRequired: !keepAdmin };
     });
   }
 
@@ -2450,7 +2461,11 @@ class FileStore {
       if (role !== 'present' && ids.length > 1) {
         return { ok: false, status: 400, error: 'Un poste principal ne peut contenir qu’un seul membre.' };
       }
-      final.set(`${date}|${role}`, { date, role, memberIds: ids });
+      // Une ancienne interface sans précondition ne doit jamais écraser une cellule.
+      if (!Array.isArray(raw?.expectedMemberIds)) return { ok: false, status: 409, error: 'Actualisez la page avant de modifier le planning.' };
+      if (raw.expectedMemberIds.length > 500 || raw.expectedMemberIds.some((id) => typeof id !== 'string' || !id.trim())) return { ok: false, status: 400, error: 'État initial de la cellule invalide.' };
+      const expectedMemberIds = [...new Set(raw.expectedMemberIds.map((id) => id.trim()))].sort();
+      final.set(`${date}|${role}`, { date, role, memberIds: ids, expectedMemberIds });
     }
     const desired = [...final.values()];
 
@@ -2481,6 +2496,13 @@ class FileStore {
           : [];
       };
 
+      // Rejoué après chaque conflit CAS. Aucune cellule n'est modifiée si le lot est périmé.
+      for (const cell of desired) {
+        const actual = readIds(cell.date, cell.role).sort();
+        if (JSON.stringify(actual) !== JSON.stringify(cell.expectedMemberIds)) {
+          return { ok: false, status: 409, error: 'Le planning a changé depuis votre dernière consultation. Vérifiez la cellule et réessayez.' };
+        }
+      }
       const desiredMap = new Map(desired.map((cell) => [`${cell.date}|${cell.role}`, cell]));
       const touchedDates = [...new Set(desired.map((cell) => cell.date))];
       for (const date of touchedDates) {
@@ -4048,6 +4070,7 @@ async function handleRequest(req, res) {
       const payload = await bodyJson(req, 10_000_000);
       const r = await store.restorePortableBackup(payload, a.rawSession);
       if (!r.ok) return json(res, r.status, { error: r.error });
+      if (r.reauthenticationRequired) return json(res, 200, r, { 'Set-Cookie': [clearCookie('club_admin', { secure }), clearCookie('club_admin_csrf', { secure, httpOnly: false })] });
       return json(res, 200, { ...r, snapshot: store.adminSnapshot() });
     }
     if (pathname === '/api/admin/planning-batch' && req.method === 'POST') {

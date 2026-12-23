@@ -11,6 +11,7 @@ const rows=new Map();
 let requests=[];
 let failPrimaryRead=false;
 let revokeOnCas=null;
+let attendanceOnCas=null;
 
 function send(res,status,body){res.statusCode=status;res.setHeader('content-type','application/json');res.end(body===null?'':JSON.stringify(body))}
 async function readJson(req){let raw='';for await(const chunk of req)raw+=chunk;return raw?JSON.parse(raw):null}
@@ -47,6 +48,13 @@ const supa=http.createServer(async(req,res)=>{
         const state=structuredClone(row.state);
         state.members.find(m=>m.id===memberId).adminPrivilege=false;
         for(const rec of state.sessions)if(rec.kind==='admin'&&rec.sourceMemberId===memberId)rec.active=false;
+        rows.set(id,{...row,version:row.version+1,state});
+        return send(res,200,[]);
+      }
+      if(id==='main' && attendanceOnCas){
+        const {date,memberId}=attendanceOnCas; attendanceOnCas=null;
+        const state=structuredClone(row.state);
+        state.attendance[date]=[...new Set([...(state.attendance[date]||[]),memberId])];
         rows.set(id,{...row,version:row.version+1,state});
         return send(res,200,[]);
       }
@@ -206,6 +214,69 @@ try{
     assert.deepEqual(rows.get('main').state.settings,beforeSettings);
     assert.equal(revokeOnCas,null,'fixture actually injected CAS revocation');
     console.log('Revocation freshness / CAS reauthorization / fail-closed tests: PASS');
+
+    // Planning UI's absolute cell payload must carry its original cell contents.
+    const adminWrite=(path,body)=>api(appPort+1,path,{method:'POST',body,cookies:login2.set,csrf:csrf2});
+    const memberWrite=(path,body)=>api(peerPort,path,{method:'POST',body,cookies:memberCookies,csrf:decodeURIComponent(memberCookies.club_member_csrf)});
+    assert.equal((await adminWrite('/api/admin/assignment',{memberId,date,role:'accueil',present:false})).r.status,200);
+    const rivalId=rows.get('main').state.members.find(m=>m.active&&m.id!==memberId).id;
+    const batch=cells=>adminWrite('/api/admin/planning-batch',{cells});
+    const presentCell=(ids,expected)=>({date,role:'present',memberIds:ids,...(expected===undefined?{}:{expectedMemberIds:expected})});
+    assert.equal((await memberWrite('/api/me/attendance',{date})).r.status,200);
+    const beforeStale=structuredClone(rows.get('main'));
+    assert.equal((await batch([presentCell([rivalId],[])])).r.status,409,'stale absolute cell must not erase a member');
+    assert.deepEqual(rows.get('main'),beforeStale);
+    assert.equal((await batch([presentCell([rivalId])])).r.status,409,'old client must refresh before mutating');
+    assert.deepEqual(rows.get('main'),beforeStale);
+    assert.equal((await batch([presentCell([rivalId,memberId],[memberId])])).r.status,200);
+    assert.deepEqual(new Set(rows.get('main').state.attendance[date]),new Set([rivalId,memberId]));
+    assert.equal((await batch([presentCell([], [memberId,rivalId])])).r.status,200,'precondition set comparison is order-independent');
+    attendanceOnCas={date,memberId};
+    const beforeCas=rows.get('main').version;
+    assert.equal((await batch([{date,role:'tpe',memberIds:[rivalId],expectedMemberIds:[]},presentCell([],[])])).r.status,409,'CAS retry must check the original cell values again');
+    assert.equal(attendanceOnCas,null);
+    assert.equal(rows.get('main').version,beforeCas+1,'only rival update persisted');
+    assert.deepEqual(rows.get('main').state.attendance[date],[memberId]);
+    assert.deepEqual(rows.get('main').state.roleAssignments[date]?.tpe||[],[],'entire batch is atomic');
+    console.log('Planning stale cell / CAS retry / atomicity: PASS');
+
+    // Old backup must not resurrect admin privileges, even when the member link is retained.
+    assert.equal((await setPrivilege(true)).r.status,200);
+    const privilegedBackup=await api(appPort+1,'/api/admin/backup',{cookies:login2.set});
+    assert.equal(privilegedBackup.r.status,200);
+    assert.equal((await setPrivilege(false)).r.status,200);
+    const restored=await adminWrite('/api/admin/backup/restore',privilegedBackup.j);
+    assert.equal(restored.r.status,200,JSON.stringify(restored.j));
+    assert.equal(restored.j.reauthenticationRequired,false);
+    assert.equal(rows.get('main').state.members.find(m=>m.id===memberId).adminPrivilege,false);
+    assert.equal((await api(appPort+1,'/api/admin',{cookies:login2.set})).r.status,200,'direct admin session preserved');
+    const memberAgain=await api(peerPort,'/api/session/member-short',{method:'POST',body:{shortToken:created.j.shortToken}});
+    assert.equal(memberAgain.r.status,200,'current member link preserved');
+    assert.equal((await api(peerPort,'/api/session/admin-from-member',{method:'POST',body:{},cookies:memberAgain.set,csrf:decodeURIComponent(memberAgain.set.club_member_csrf)})).r.status,403);
+
+    // Restore from a member-admin not present in the backup: do not retain its orphan session.
+    const oldBackup=await api(appPort+1,'/api/admin/backup',{cookies:login2.set});
+    assert.equal(oldBackup.r.status,200);
+    const newMember=await adminWrite('/api/admin/members',{name:'Temporary Restore Admin',email:'temporary@example.invalid'});
+    assert.equal(newMember.r.status,201);
+    const newId=newMember.j.member.id;
+    assert.equal((await adminWrite('/api/admin/members/'+newId,{adminPrivilege:true})).r.status,200);
+    const newLogin=await api(peerPort,'/api/session/member-short',{method:'POST',body:{shortToken:newMember.j.shortToken}});
+    assert.equal(newLogin.r.status,200);
+    const newAdmin=await api(peerPort,'/api/session/admin-from-member',{method:'POST',body:{},cookies:newLogin.set,csrf:decodeURIComponent(newLogin.set.club_member_csrf)});
+    assert.equal(newAdmin.r.status,200);
+    const oldRestore=await api(peerPort,'/api/admin/backup/restore',{method:'POST',body:oldBackup.j,cookies:newAdmin.set,csrf:decodeURIComponent(newAdmin.set.club_admin_csrf)});
+    assert.equal(oldRestore.r.status,200,JSON.stringify(oldRestore.j));
+    assert.equal(oldRestore.j.reauthenticationRequired,true);
+    assert.equal(oldRestore.j.snapshot,undefined,'must not return admin data after access lost');
+    assert.equal(oldRestore.set.club_admin,'','admin cookie cleared');
+    assert.equal(rows.get('main').state.sessions.length,0);
+    assert.ok(!rows.get('main').state.members.some(m=>m.id===newId));
+    assert.equal((await api(peerPort,'/api/admin',{cookies:newAdmin.set})).r.status,401);
+    const relogin=await api(appPort+1,'/api/session/admin',{method:'POST',body:{code:'Ab#123'}});
+    assert.equal(relogin.r.status,200,'restored primary can be read after admin source removed');
+    assert.equal((await api(appPort+1,'/api/admin',{cookies:relogin.set})).r.status,200);
+    console.log('Restore privilege protection / orphan session / reauthentication: PASS');
 
   } finally {
     peer.kill('SIGTERM');
