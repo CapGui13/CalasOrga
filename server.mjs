@@ -3,6 +3,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+// Un contexte par requête : jamais de jeton ou de rôle partagé entre deux requêtes.
+const requestAuthorization = new AsyncLocalStorage();
 
 // ===== src/runtime.mjs =====
 function sameExecutablePath(modulePath, argvPath, platform = process.platform) {
@@ -1015,19 +1019,16 @@ class FileStore {
 
   async refresh({ force = false } = {}) {
     if (!this.remoteStore) return this;
-    const freshEnough = !force && this.state && this.lastRemoteLoadAt > 0 && Date.now() - this.lastRemoteLoadAt < this.remoteRefreshTtlMs;
-    if (freshEnough) return this;
-    if (this.remoteRefreshPromise) {
-      await this.remoteRefreshPromise;
-      return this;
-    }
-    this.remoteRefreshPromise = this.#loadRemotePrimary({ persistRosterMigration: true });
-    try {
-      await this.remoteRefreshPromise;
-      return this;
-    } finally {
-      this.remoteRefreshPromise = null;
-    }
+    // Sérialiser avec les mutations pour ne pas remplacer un état en cours de CAS.
+    // Une lecture forcée doit démarrer après les opérations déjà en file, et
+    // ne doit pas réutiliser une lecture lancée avant cette demande d'autorisation.
+    const task = this.queue.then(async () => {
+      const freshEnough = !force && this.state && this.lastRemoteLoadAt > 0 && Date.now() - this.lastRemoteLoadAt < this.remoteRefreshTtlMs;
+      if (!freshEnough) await this.#loadRemotePrimary({ persistRosterMigration: true });
+    });
+    this.queue = task.catch(() => {});
+    await task;
+    return this;
   }
 
 
@@ -1392,16 +1393,26 @@ class FileStore {
   }
 
   async mutate(fn, { snapshots = true, useCurrentRemote = false } = {}) {
+    const principal = requestAuthorization.getStore()?.principal;
+    const authorize = (state) => {
+      if (!principal) return;
+      const rec = this.#findSessionInState(state, principal.rawToken, principal.kind, principal.kind === 'admin' ? principal.credentialTag : null);
+      const memberId = principal.kind === 'admin' ? rec?.sourceMemberId : rec?.memberId;
+      const member = memberId ? state.members.find(m => m.id === memberId && m.active) : null;
+      const valid = rec && memberId === principal.memberId && (!memberId || (member && (!(principal.kind === 'admin' || principal.requireAdminPrivilege) || member.adminPrivilege === true)));
+      if (!valid) throw Object.assign(new Error('Session ou autorisation révoquée.'), { status: 401 });
+    };
     const task = this.queue.then(async () => {
       if (this.remoteStore) {
         for (let attempt = 0; attempt < 8; attempt++) {
           // requestHandler a déjà rafraîchi l'état partagé juste avant ces mutations.
           // Le premier essai réutilise donc cet état et son ETag. En cas de conflit,
           // les tentatives suivantes relisent intégralement le Blob.
-          if (!(useCurrentRemote && attempt === 0 && this.remoteCurrentText != null)) {
+          if (!(useCurrentRemote && !principal && attempt === 0 && this.remoteCurrentText != null)) {
             await this.#loadRemotePrimary();
           }
           const previous = this.state;
+          authorize(previous);
           const draft = clone(previous);
           const result = await fn(draft);
           if (result && result.ok === false) return result;
@@ -1421,6 +1432,7 @@ class FileStore {
       }
 
       const previous = this.state;
+      authorize(previous);
       const draft = clone(previous);
       const result = await fn(draft);
       // Une validation refusée ne doit ni toucher au disque ni altérer l'état en mémoire.
@@ -3653,13 +3665,18 @@ async function bodyJson(req, max = 16_384) {
 function sessionMember(req) {
   const cookies = parseCookies(req.headers.cookie || '');
   const rawSession = cookies.club_session || '';
-  return { cookies, rawSession, member: rawSession ? store.findMemberBySessionRawToken(rawSession) : null };
+  const member = rawSession ? store.findMemberBySessionRawToken(rawSession) : null;
+  const request = requestAuthorization.getStore();
+  if (request && member) request.principal = { kind: 'member', rawToken: rawSession, memberId: member.id };
+  return { cookies, rawSession, member };
 }
 function adminOk(req) {
   const cookies = parseCookies(req.headers.cookie || '');
   const rawSession = cookies.club_admin || '';
   const session = rawSession ? store.adminSessionInfo(rawSession, adminCredentialTag) : null;
   const context = rawSession ? store.adminSessionContext(rawSession, adminCredentialTag) : null;
+  const request = requestAuthorization.getStore();
+  if (request && session) request.principal = { kind: 'admin', rawToken: rawSession, credentialTag: adminCredentialTag, memberId: session.sourceMemberId };
   return { cookies, rawSession, ok: !!session, session, context };
 }
 function plausibleSessionToken(raw) {
@@ -3703,6 +3720,10 @@ async function serveLocalStaticFile(res, filename, contentType) {
 }
 
 export async function requestHandler(req, res) {
+  return requestAuthorization.run({}, () => handleRequest(req, res));
+}
+
+async function handleRequest(req, res) {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const pathname = url.pathname;
@@ -3812,29 +3833,18 @@ export async function requestHandler(req, res) {
         return json(res, 429, { error: 'Synchronisation trop fréquente.' });
       }
 
-      if (!principal.ok && store.remoteStore) {
-        if (limited(`sync-auth-refresh:${getIp(req)}`, 12, 60_000)) {
-          return json(res, 401, { error: view === 'admin' ? 'Accès administrateur requis.' : 'Session invalide.' });
-        }
-        const authRemoteVersion = await store.currentRemoteSyncVersion({ force: true });
-        if (authRemoteVersion && authRemoteVersion !== store.syncVersion()) {
-          await store.refresh({ force: true });
-          principal = syncPrincipal(req, view);
-        }
+      if (!principal.ok && store.remoteStore && limited(`sync-auth-refresh:${getIp(req)}`, 12, 60_000)) {
+        return json(res, 401, { error: view === 'admin' ? 'Accès administrateur requis.' : 'Session invalide.' });
       }
+      // Le cache de version ne peut pas certifier une autorisation actuelle.
+      // Rafraîchir même si le client possède déjà le dernier numéro de version.
+      await store.refresh({ force: true });
+      principal = syncPrincipal(req, view);
       if (!principal.ok) {
         return json(res, 401, { error: view === 'admin' ? 'Accès administrateur requis.' : 'Session invalide.' });
       }
-
-      const remoteVersion = await store.currentRemoteSyncVersion();
+      const remoteVersion = store.syncVersion();
       const changed = !!remoteVersion && remoteVersion !== since;
-      if (changed && remoteVersion !== store.syncVersion()) {
-        await store.refresh({ force: true });
-        principal = syncPrincipal(req, view);
-        if (!principal.ok) {
-          return json(res, 401, { error: view === 'admin' ? 'Accès administrateur requis.' : 'Session invalide.' });
-        }
-      }
 
       if (!changed) {
         return json(res, 200, { ok: true, changed: false, version: remoteVersion || store.syncVersion() });
@@ -3864,7 +3874,8 @@ export async function requestHandler(req, res) {
     }
     // Les routes qui lisent ou modifient l'état partagé partent toujours d'une vue
     // récente. Le chemin Blob conservateur courant utilise HEAD + GET.
-    await store.refresh();
+    const protectedRoute = pathname.startsWith('/api/admin') || pathname.startsWith('/api/me') || pathname === '/api/logout' || pathname === '/api/session/admin-from-member';
+    await store.refresh({ force: protectedRoute });
     if (pathname === '/api/public/calendar' && req.method === 'GET') {
       const snapshot = store.memberSnapshot(null);
       delete snapshot.syncVersion;
@@ -3891,6 +3902,8 @@ export async function requestHandler(req, res) {
       if (m.member.adminPrivilege !== true) {
         return json(res, 403, { error: 'Privilèges administrateur requis.' });
       }
+
+      requestAuthorization.getStore().principal.requireAdminPrivilege = true;
 
       /* Si ce navigateur possède déjà une session admin issue du même
          membre, ne rien réécrire dans Blob : on réutilise la session et on
@@ -4190,6 +4203,8 @@ export async function requestHandler(req, res) {
       if (limited(`admin-mail:${tokenHash(a.rawSession).slice(0, 24)}:${tokenHash(memberId).slice(0, 16)}`, 5, 10 * 60_000)) {
         return json(res, 429, { error: 'Trop d’envois pour ce membre. Réessayez dans quelques minutes.' });
       }
+      await store.refresh({ force: true });
+      if (!adminOk(req).ok) return json(res, 401, { error: 'Accès administrateur requis.' });
       const payload = store.memberPersonalLinkPayload(memberId);
       if (!payload.ok) return json(res, payload.status || 400, { error: payload.error });
 
