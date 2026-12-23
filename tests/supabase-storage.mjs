@@ -10,6 +10,7 @@ const server=await fs.readFile(path.join(root,'server.mjs'),'utf8');
 const rows=new Map();
 let requests=[];
 let failPrimaryRead=false;
+let revokeOnCas=null;
 
 function send(res,status,body){res.statusCode=status;res.setHeader('content-type','application/json');res.end(body===null?'':JSON.stringify(body))}
 async function readJson(req){let raw='';for await(const chunk of req)raw+=chunk;return raw?JSON.parse(raw):null}
@@ -41,6 +42,14 @@ const supa=http.createServer(async(req,res)=>{
       const body=await readJson(req);
       const row=rows.get(id);
       if(!row||row.version!==expected)return send(res,200,[]);
+      if(id==='main' && revokeOnCas){
+        const memberId=revokeOnCas; revokeOnCas=null;
+        const state=structuredClone(row.state);
+        state.members.find(m=>m.id===memberId).adminPrivilege=false;
+        for(const rec of state.sessions)if(rec.kind==='admin'&&rec.sourceMemberId===memberId)rec.active=false;
+        rows.set(id,{...row,version:row.version+1,state});
+        return send(res,200,[]);
+      }
       rows.set(id,{version:Number(body.version),state:body.state,updated_at:body.updated_at});
       return send(res,200,[{version:Number(body.version)}]);
     }
@@ -67,7 +76,8 @@ function spawnApp(port){
       SUPABASE_URL:supaUrl,
       SUPABASE_SECRET_KEY:'test-secret-key',
       SUPABASE_ALLOW_EMPTY_INIT:'1',
-      STORAGE_REFRESH_TTL_MS:'0',
+      STORAGE_REFRESH_TTL_MS:'60000',
+      GMAIL_USER:'', GMAIL_APP_PASSWORD:'',
       DATA_FILE:path.join(tmp,'unused.json'),
       PORT:String(port),
       LISTEN_HOST:'127.0.0.1',
@@ -139,7 +149,7 @@ try{
     const parts=fmt.formatToParts(new Date());
     const get=t=>parts.find(x=>x.type===t)?.value;
     let d=new Date(`${get('year')}-${get('month')}-${get('day')}T00:00:00Z`);
-    while(![1,2,4].includes(d.getUTCDay()))d=new Date(d.getTime()+86400000);
+    while(![1,2,4].includes(d.getUTCDay()) || rows.get('main').state.scheduleExceptions?.[d.toISOString().slice(0,10)]?.isOpen===false)d=new Date(d.getTime()+86400000);
     const date=d.toISOString().slice(0,10);
 
     const csrf2=decodeURIComponent(login2.set.club_admin_csrf);
@@ -167,7 +177,36 @@ try{
     assert.equal(noChange1.j.changed,false);
     assert.equal(noChange2.j.changed,false);
     const versionReads=requests.filter(x=>x.method==='GET'&&x.url.includes('select=version')).length;
-    assert.ok(versionReads<=1,`sync version cache should coalesce reads, got ${versionReads}`);
+    assert.equal(versionReads,2,`protected sync must recheck current authorization for each request, got ${versionReads}`);
+    // Revocation cross-instance must be effective before the 60 s cache TTL.
+    const memberId=created.j.member.id;
+    const setPrivilege=enabled=>api(appPort+1,`/api/admin/members/${memberId}`,{method:'POST',body:{adminPrivilege:enabled},cookies:login2.set,csrf:csrf2});
+    const switchAdmin=()=>api(peerPort,'/api/session/admin-from-member',{method:'POST',body:{},cookies:memberCookies,csrf:decodeURIComponent(memberCookies.club_member_csrf)});
+    assert.equal((await setPrivilege(true)).r.status,200);
+    let promoted=await switchAdmin();
+    assert.equal(promoted.r.status,200,JSON.stringify(promoted.j));
+    let adminJar=promoted.set;
+    assert.equal((await api(peerPort,'/api/admin',{cookies:adminJar})).r.status,200);
+    assert.equal((await setPrivilege(false)).r.status,200);
+    assert.equal((await api(peerPort,'/api/admin',{cookies:adminJar})).r.status,401);
+    assert.equal((await api(peerPort,'/api/sync?view=admin&since='+encodeURIComponent(current),{cookies:adminJar})).r.status,401);
+    assert.equal((await api(peerPort,'/api/me',{cookies:memberCookies})).r.status,200,'ordinary member session remains valid');
+    assert.equal((await switchAdmin()).r.status,403);
+    assert.equal((await setPrivilege(true)).r.status,200);
+    promoted=await switchAdmin();assert.equal(promoted.r.status,200);adminJar=promoted.set;
+    failPrimaryRead=true;
+    try{assert.equal((await api(peerPort,'/api/admin',{cookies:adminJar})).r.status,503,'remote outage must fail closed');}
+    finally{failPrimaryRead=false;}
+    // Inject a rival admin revocation during CAS. The retried operation must not
+    // be replayed as a now-revoked principal even though original route auth passed.
+    const beforeSettings=structuredClone(rows.get('main').state.settings);
+    revokeOnCas=memberId;
+    const denied=await api(peerPort,'/api/admin/settings',{method:'POST',body:{minRequired:2},cookies:adminJar,csrf:decodeURIComponent(adminJar.club_admin_csrf)});
+    assert.equal(denied.r.status,401,JSON.stringify(denied.j));
+    assert.deepEqual(rows.get('main').state.settings,beforeSettings);
+    assert.equal(revokeOnCas,null,'fixture actually injected CAS revocation');
+    console.log('Revocation freshness / CAS reauthorization / fail-closed tests: PASS');
+
   } finally {
     peer.kill('SIGTERM');
     await new Promise(r=>setTimeout(r,80));

@@ -129,7 +129,10 @@ try{
 
   for(const [mode,width,height] of [['desktop',1440,900],['tablet',800,1100],['mobile',375,667]]){
     const page=await newPage({mode,width,height});
-    const date=await page.evalJs(`document.querySelector('#adminScheduleBody td[data-date]').dataset.date`);
+    const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Paris',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+    const part=key=>parts.find(p=>p.type===key).value,today=part('year')+'-'+part('month')+'-'+part('day');
+    const date=await page.evalJs(`Array.from(document.querySelectorAll('#adminScheduleBody tr:not(.planning-closed) td[data-date]')).find(td=>td.dataset.date>='${today}'&&[1,2,4].includes(new Date(td.dataset.date+'T12:00:00Z').getUTCDay()))?.dataset.date`);
+    assert.ok(date,mode+' future ordinary club date required');
     await page.evalJs(`document.querySelector('[data-admin-page="closures"]').click()`);await sleep(350);
     assert.equal(await page.evalJs(`document.querySelector('[data-admin-view="closures"]').classList.contains('hidden')`),false);
     assert.equal(await page.evalJs(`document.querySelector('.closure-intro,#bulkNote,#pastExceptionList,#openingForm,#openingList')===null`),true);
